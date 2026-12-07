@@ -27,6 +27,13 @@ cycle defaults. It does not define a perturbation schedule by itself.
 `derive_csa_defaults(..., style=...)` derives execution-facing defaults from a
 structured search space: sampler, diversity metric, and perturbation schedule.
 
+The derived schedule uses permutation operators only when the whole space is a
+`PermutationSpace`. For a space that nests a `PermutationSpace` with more than
+one position, its operators change positions independently and produce invalid
+candidates. `CSAOptimizer.from_space_defaults(...)` raises `TypeError` instead
+of installing that schedule. A schedule passed explicitly is not checked,
+including one taken from `derive_csa_defaults(...)`.
+
 `CSAOptimizer.from_space_defaults(...)` wires those axes together. Explicit
 keyword overrides win over fields already present on the profile, and profile
 fields win over space-derived defaults.

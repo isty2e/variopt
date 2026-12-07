@@ -10,11 +10,12 @@ from typing_extensions import override
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from .....operators import VariationOperator
-from .....spaces import IntegerSpace, RealSpace, SearchSpace, StructuredSearchSpace
+from .....spaces import SearchSpace, StructuredSearchSpace
 from .....spaces.types import SpaceCandidateValue
 from ...de.variation import (
     differential_evolution_variation as _differential_evolution_variation,
 )
+from ...de.variation import require_numeric_structured_space
 from .validation import (
     require_parent_count,
     require_structured_space,
@@ -56,16 +57,10 @@ class DifferentialEvolutionVariation(
 
     def __post_init__(self) -> None:
         """Validate the DE configuration."""
-        structured_space = require_structured_space(self.space)
+        structured_space = require_numeric_structured_space(
+            require_structured_space(self.space),
+        )
         object.__setattr__(self, "structured_space", structured_space)
-        for path in structured_space.leaf_paths():
-            if not isinstance(
-                structured_space.leaf_space_at_path(path), (RealSpace, IntegerSpace)
-            ):
-                msg = (
-                    "space must contain only numeric leaves for differential evolution"
-                )
-                raise TypeError(msg)
 
         mutation_low, mutation_high = self.mutation_range
         if mutation_low > mutation_high:

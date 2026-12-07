@@ -34,10 +34,12 @@ from variopt.evaluators import SequentialEvaluator
 from variopt.sampling import CandidateSampler
 from variopt.spaces import (
     LeafPath,
+    PermutationSpace,
     StructuredLeafSpace,
     StructuredSearchSpace,
+    TupleSpace,
 )
-from variopt.spaces.types import SpaceCandidateValue
+from variopt.spaces.types import SpaceBoundaryValue, SpaceCandidateValue
 
 CandidateT = TypeVar("CandidateT")
 NumericLeafT = TypeVar("NumericLeafT", int, float)
@@ -219,6 +221,21 @@ def _single_leaf_donor(
     return child[0]
 
 
+class LevelBesideOrderObjective(Objective[tuple[SpaceCandidateValue, ...]]):
+    """Cost of an integer level stored beside a permutation, recording candidates."""
+
+    def __init__(self) -> None:
+        self.evaluated: list[tuple[SpaceCandidateValue, ...]] = []
+
+    @override
+    def evaluate(self, candidate: tuple[SpaceCandidateValue, ...]) -> float:
+        self.evaluated.append(candidate)
+        level = candidate[0]
+        assert isinstance(level, int)
+
+        return float(level)
+
+
 class DifferentialEvolutionOptimizerTests:
     """Regression tests for the native DE optimizer."""
 
@@ -274,6 +291,50 @@ class DifferentialEvolutionOptimizerTests:
                     tail_space=IntegerSpace(0, 10),
                 ),
                 population_size=4,
+            )
+
+    def test_optimizer_rejects_permutation_positions(self) -> None:
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionOptimizer(
+                space=PermutationSpace(5),
+                population_size=4,
+            )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionOptimizer(
+                space=TupleSpace(IntegerSpace(0, 10), PermutationSpace(5)),
+                population_size=4,
+            )
+
+    def test_optimizer_runs_with_one_position_permutation(self) -> None:
+        space = TupleSpace(IntegerSpace(0, 10), PermutationSpace(1))
+        objective = LevelBesideOrderObjective()
+        study = Study(
+            problem=Problem(space=space, objective=objective),
+            run_method=DifferentialEvolutionOptimizer(
+                space=space,
+                population_size=4,
+                random_state=0,
+            ),
+            evaluator=SequentialEvaluator[
+                Sequence[SpaceBoundaryValue],
+                tuple[SpaceCandidateValue, ...],
+            ](),
+        )
+
+        result, _ = study.optimize(max_evaluations=24)
+
+        assert result.best_observation is not None
+        assert len(objective.evaluated) == 24
+        assert all(candidate[1] == (0,) for candidate in objective.evaluated)
+
+    def test_csa_operator_rejects_permutation_positions(self) -> None:
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionVariation(space=PermutationSpace(5))
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionVariation(
+                space=ArraySpace(PermutationSpace(3), length=2),
             )
 
     def test_optimizer_buffers_initial_population_across_batches(self) -> None:

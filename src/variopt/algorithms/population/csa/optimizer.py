@@ -56,7 +56,7 @@ from .banking.growth import CSABankGrowthState
 from .banking.queries import BankDistanceWorkspace, infer_score_gap
 from .banking.reference import ReferenceBank
 from .banking.update import CSABankUpdatePolicy
-from .defaults import derive_csa_defaults
+from .defaults import derive_csa_defaults, derived_schedule_keeps_candidates_valid
 from .engine import (
     CSABankingState,
     CSAEngineState,
@@ -241,6 +241,13 @@ class CSAOptimizer(
             CSA optimizer configured from space-derived defaults and explicit
             overrides.
 
+        Raises
+        ------
+        TypeError
+            If no perturbation schedule is supplied and ``space`` nests a
+            ``PermutationSpace`` with more than one position, whose positions
+            the derived operators would change independently.
+
         Notes
         -----
         Override precedence is:
@@ -249,6 +256,19 @@ class CSAOptimizer(
         2. Fields already present on the provided ``profile``
         3. Derived defaults from ``space``
         """
+        derived_schedule_is_used = perturbation_schedule is None and (
+            profile is None or profile.perturbation_schedule is None
+        )
+        if derived_schedule_is_used and not derived_schedule_keeps_candidates_valid(
+            space,
+        ):
+            msg = (
+                "CSA space defaults change leaves independently and cannot keep "
+                "a nested PermutationSpace valid; pass perturbation_schedule "
+                "with operators that preserve its positions"
+            )
+            raise TypeError(msg)
+
         default_style: Literal["variopt", "joung_2018"] = "variopt"
         if profile is not None and profile.preset == "joung_2018":
             default_style = "joung_2018"

@@ -7,6 +7,7 @@ import numpy as np
 
 from ....randomness import random_state_choice_indices_without_replacement
 from ....spaces import IntegerSpace, RealSpace, SearchSpace, StructuredSearchSpace
+from ....spaces.leaf_independence import has_coupled_permutation_positions
 from ....spaces.structured import LeafPath
 from ....spaces.types import SpaceCandidateValue
 
@@ -32,7 +33,8 @@ def require_numeric_structured_space(
     Raises
     ------
     TypeError
-        If ``space`` is not structured or exposes non-numeric leaves.
+        If ``space`` is not structured, exposes non-numeric leaves, or
+        contains a ``PermutationSpace`` with more than one position.
     ValueError
         If ``space`` does not expose any editable leaves.
     """
@@ -44,6 +46,13 @@ def require_numeric_structured_space(
     if len(leaf_paths) == 0:
         msg = "differential evolution requires at least one editable structured leaf"
         raise ValueError(msg)
+
+    if has_coupled_permutation_positions(space):
+        msg = (
+            "differential evolution requires leaves that can change "
+            "independently; PermutationSpace positions cannot"
+        )
+        raise TypeError(msg)
 
     for path in leaf_paths:
         if not isinstance(space.leaf_space_at_path(path), (RealSpace, IntegerSpace)):

@@ -48,6 +48,7 @@ from variopt.kernel import (
 from variopt.randomness import RandomStateSnapshot
 from variopt.spaces import (
     LeafPath,
+    PermutationSpace,
     RecordCandidate,
     RecordSpace,
     SpaceBoundaryValue,
@@ -173,6 +174,14 @@ class UnsupportedRecordObjective(Objective[RecordCandidate]):
     def evaluate(self, candidate: RecordCandidate) -> float:
         _ = candidate
         return 0.0
+
+
+class FixedOrderObjective(Objective[tuple[tuple[int, ...], ...]]):
+    """Constant objective over one-position permutations."""
+
+    @override
+    def evaluate(self, candidate: tuple[tuple[int, ...], ...]) -> float:
+        return float(len(candidate))
 
 
 class PairMoveObjective(Objective[tuple[int, ...]]):
@@ -910,6 +919,64 @@ class StructuredHillClimbKernelTests:
 
         with pytest.raises(TypeError, match="IntegerSpace or CategoricalSpace"):
             _ = kernel.run(query, evaluate_query_directly)
+
+    def test_rejects_permutation_positions(self) -> None:
+        problem = Problem(
+            space=PermutationSpace(4),
+            objective=ArrayIntegerObjective(),
+        )
+        kernel = StructuredHillClimbKernel[Sequence[int], tuple[int, ...]](
+            max_steps=4,
+        )
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=(3, 2, 1, 0), proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.run(query, evaluate_query_directly)
+
+    def test_rejects_nested_permutation_positions(self) -> None:
+        problem = Problem(
+            space=RecordSpace(
+                level=IntegerSpace(0, 5),
+                order=PermutationSpace(4),
+            ),
+            objective=UnsupportedRecordObjective(),
+        )
+        kernel = StructuredHillClimbKernel[
+            Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+            RecordCandidate,
+        ](max_steps=4)
+        candidate = problem.space.normalize({"level": 1, "order": (3, 2, 1, 0)})
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=candidate, proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.run(query, evaluate_query_directly)
+
+    def test_accepts_one_position_permutation(self) -> None:
+        problem = Problem(
+            space=ArraySpace(PermutationSpace(1), length=3),
+            objective=FixedOrderObjective(),
+        )
+        kernel = StructuredHillClimbKernel[
+            Sequence[Sequence[int]],
+            tuple[tuple[int, ...], ...],
+        ](max_steps=4)
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=((0,), (0,), (0,)), proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        outcomes = kernel.run(query, evaluate_query_directly).successes
+
+        assert outcomes[0].scalar_observation().candidate == ((0,), (0,), (0,))
 
 
 class StructuredScheduledLocalSearchKernelTests:

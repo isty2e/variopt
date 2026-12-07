@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from typing_extensions import override
 
 from variopt import (
@@ -12,6 +13,7 @@ from variopt import (
     PermutationSpace,
     Problem,
     Proposal,
+    RealSpace,
     Study,
     TupleSpace,
 )
@@ -52,6 +54,9 @@ from variopt.diversity import (
 from variopt.evaluators import SequentialEvaluator
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
+from variopt.spaces.types import SpaceBoundaryValue, SpaceCandidateValue
+
+WeightedOrderCandidate = tuple[SpaceCandidateValue, ...]
 
 
 class IntegerSquareObjective(Objective[int]):
@@ -72,6 +77,19 @@ class PermutationMismatchObjective(Objective[tuple[int, ...]]):
             if index != value:
                 mismatch_count += 1
         return float(mismatch_count)
+
+
+class WeightedOrderObjective(Objective[WeightedOrderCandidate]):
+    """Cost of a weight stored beside a nested permutation."""
+
+    @override
+    def evaluate(self, candidate: WeightedOrderCandidate) -> float:
+        weight, order = candidate
+        assert isinstance(weight, float)
+        assert isinstance(order, tuple)
+
+        mismatch_count = sum(1 for index, value in enumerate(order) if index != value)
+        return weight + float(mismatch_count)
 
 
 class CSADefaultComponentTests:
@@ -270,6 +288,76 @@ class CSADefaultComponentTests:
 
         assert result.best_observation is not None
 
+    @pytest.mark.parametrize("profile", [None, CSAProfile(preset="joung_2018")])
+    def test_from_space_defaults_rejects_derived_schedule_for_nested_permutation(
+        self,
+        profile: CSAProfile[WeightedOrderCandidate] | None,
+    ) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(size=5))
+
+        with pytest.raises(TypeError, match="nested PermutationSpace"):
+            _ = CSAOptimizer.from_space_defaults(
+                space=space,
+                bank_capacity=6,
+                profile=profile,
+                random_state=0,
+            )
+
+    @pytest.mark.parametrize("schedule_on_profile", [False, True])
+    def test_from_space_defaults_runs_supplied_schedule_for_nested_permutation(
+        self,
+        schedule_on_profile: bool,
+    ) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(size=5))
+        schedule = CSAPerturbationSchedule[WeightedOrderCandidate](
+            mutation_family=(CSAPerturbationSpec(NestedOrderSwap(), count=3),),
+        )
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=(
+                CSAProfile(perturbation_schedule=schedule)
+                if schedule_on_profile
+                else None
+            ),
+            perturbation_schedule=None if schedule_on_profile else schedule,
+            random_state=0,
+        )
+        study = Study(
+            problem=Problem(space=space, objective=WeightedOrderObjective()),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator[
+                Sequence[SpaceBoundaryValue],
+                WeightedOrderCandidate,
+            ](),
+        )
+
+        result, _ = study.optimize(max_evaluations=60)
+
+        assert result.best_observation is not None
+        space.validate(result.best_observation.candidate)
+
+    def test_from_space_defaults_accepts_nested_one_position_permutation(self) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(size=1))
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            random_state=0,
+        )
+        study = Study(
+            problem=Problem(space=space, objective=WeightedOrderObjective()),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator[
+                Sequence[SpaceBoundaryValue],
+                WeightedOrderCandidate,
+            ](),
+        )
+
+        result, _ = study.optimize(max_evaluations=40)
+
+        assert result.best_observation is not None
+        assert result.best_observation.candidate[1] == (0,)
+
     def test_permutation_mutation_cold_start_preserves_declared_children_and_rng(
         self,
     ) -> None:
@@ -462,3 +550,26 @@ class IdentityMutation(VariationOperator[int]):
     ) -> int:
         _ = random_state
         return parents[0]
+
+
+class NestedOrderSwap(VariationOperator[WeightedOrderCandidate]):
+    """Unary test operator that swaps two positions of the nested permutation."""
+
+    @property
+    @override
+    def arity(self) -> int:
+        return 1
+
+    @override
+    def apply(
+        self,
+        parents: Sequence[WeightedOrderCandidate],
+        random_state: np.random.RandomState,
+    ) -> WeightedOrderCandidate:
+        weight, order = parents[0]
+        assert isinstance(order, tuple)
+
+        swapped = list(order)
+        first, second = random_state.choice(len(swapped), size=2, replace=False)
+        swapped[first], swapped[second] = swapped[second], swapped[first]
+        return (weight, tuple(swapped))

@@ -15,6 +15,7 @@ from ....spaces import (
     StructuredLeafSpace,
     StructuredSearchSpace,
 )
+from ....spaces.leaf_independence import has_coupled_permutation_positions
 
 BoundaryT = TypeVar("BoundaryT")
 StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue)
@@ -118,7 +119,8 @@ class StructuredDiscreteNeighborhood(
         ------
         TypeError
             If ``space`` is not a static-topology structured space with only
-            integer or categorical leaves.
+            integer or categorical leaves, or if it contains a
+            ``PermutationSpace`` with more than one position.
         ValueError
             If ``space`` exposes no editable leaf paths.
         """
@@ -133,6 +135,13 @@ class StructuredDiscreteNeighborhood(
             msg = (
                 "structured hill climber requires a structured search space "
                 "with static topology"
+            )
+            raise TypeError(msg)
+
+        if has_coupled_permutation_positions(space):
+            msg = (
+                "structured hill climber requires leaves that can change "
+                "independently; PermutationSpace positions cannot"
             )
             raise TypeError(msg)
 

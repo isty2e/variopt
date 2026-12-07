@@ -37,6 +37,21 @@ format. Stability guarantees for the public surface are documented in the
   change for every CSA configuration that uses this operator, including spaces
   without log-scaled leaves, and a restore guard that compares against a
   manifest recorded by an earlier release rejects the checkpoint.
+- Components that change one leaf at a time now reject a `PermutationSpace`
+  with more than one position, at the top level or nested in a record, tuple,
+  or array, with `TypeError` before any evaluation. They previously accepted
+  the space and failed during the run with `permutation candidate must not
+  contain duplicate entries`. This applies to `DifferentialEvolutionOptimizer`
+  and CSA's `DifferentialEvolutionVariation` at construction, to the structured
+  local-search kernels when they prepare a search, and to
+  `CSAOptimizer.from_space_defaults()` when it would install the derived
+  perturbation schedule on a space that nests a permutation. A kernel's
+  `TypeError` reaches a `Study` caller as the cause of `RunExecutionFailed`,
+  like its other space rejections, and like them it also applies to a request
+  whose local search is disabled; such a request was previously evaluated
+  without refinement. A supplied `perturbation_schedule` is used as before,
+  including one taken from `derive_csa_defaults()`, and a top-level
+  `PermutationSpace` keeps its derived permutation operators.
 
 ## [0.3.0] - 2026-09-29
 
