@@ -24,6 +24,19 @@ format. Stability guarantees for the public surface are documented in the
   `json.dumps(..., sort_keys=True)`, previously failed to restore with
   `ValueError` whenever a record's fields were not declared in that order.
   Field names and leaf value types are validated as before.
+- Differential evolution now forms donors for log-scaled `RealSpace` and
+  `IntegerSpace` leaves in log coordinates, as those spaces document, and
+  clamps them at the coordinate bounds. Donors were previously computed from
+  raw values, so a step depended on the magnitude of the parents instead of
+  their ratio. Both `DifferentialEvolutionOptimizer` and CSA's
+  `DifferentialEvolutionVariation` operator are affected. Same-seed runs change
+  only for spaces with a log-scaled leaf; linear leaves keep their arithmetic
+  and trajectories.
+  The built-in component version that `CSAConfigurationManifest` records for
+  `DifferentialEvolutionVariation` is now 2. Manifest fingerprints therefore
+  change for every CSA configuration that uses this operator, including spaces
+  without log-scaled leaves, and a restore guard that compares against a
+  manifest recorded by an earlier release rejects the checkpoint.
 
 ## [0.3.0] - 2026-09-29
 

@@ -287,8 +287,31 @@ def differential_leaf_value(
     ------
     TypeError
         If an integer leaf receives non-canonical integer values.
+    ValueError
+        If a log-scaled leaf receives a value outside its bounds.
+
+    Notes
+    -----
+    A log-scaled leaf forms the donor in the leaf's log coordinates and clamps
+    it at the coordinate bounds, so parent differences act as ratios. A linear
+    leaf uses the values themselves.
     """
     if isinstance(space, RealSpace):
+        if space.scale == "log":
+            return space.project_coordinate(
+                _clamped_donor_coordinate(
+                    coordinate_bounds=space.coordinate_bounds(),
+                    base_coordinate=space.to_coordinate(float(base_value)),
+                    differential_coordinate_a=space.to_coordinate(
+                        float(differential_value_a),
+                    ),
+                    differential_coordinate_b=space.to_coordinate(
+                        float(differential_value_b),
+                    ),
+                    mutation_factor=mutation_factor,
+                ),
+            )
+
         donor_value = float(base_value) + mutation_factor * (
             float(differential_value_a) - float(differential_value_b)
         )
@@ -302,8 +325,34 @@ def differential_leaf_value(
         msg = "integer differential evolution requires canonical integer leaf values"
         raise TypeError(msg)
 
+    if space.scale == "log":
+        return space.project_coordinate(
+            _clamped_donor_coordinate(
+                coordinate_bounds=space.coordinate_bounds(),
+                base_coordinate=space.to_coordinate(base_value),
+                differential_coordinate_a=space.to_coordinate(differential_value_a),
+                differential_coordinate_b=space.to_coordinate(differential_value_b),
+                mutation_factor=mutation_factor,
+            ),
+        )
+
     donor_value = float(base_value) + mutation_factor * (
         float(differential_value_a) - float(differential_value_b)
     )
     rounded_value = round(donor_value)
     return min(space.high, max(space.low, rounded_value))
+
+
+def _clamped_donor_coordinate(
+    *,
+    coordinate_bounds: tuple[float, float],
+    base_coordinate: float,
+    differential_coordinate_a: float,
+    differential_coordinate_b: float,
+    mutation_factor: float,
+) -> float:
+    coordinate_low, coordinate_high = coordinate_bounds
+    donor_coordinate = base_coordinate + mutation_factor * (
+        differential_coordinate_a - differential_coordinate_b
+    )
+    return min(coordinate_high, max(coordinate_low, donor_coordinate))

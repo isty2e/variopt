@@ -11,11 +11,12 @@ def builtin_component_node(
     *,
     identifier: str,
     configuration: Mapping[str, JSONValue],
+    version: int = CSA_BUILTIN_COMPONENT_VERSION,
 ) -> JSONDict:
     """Return one structurally built-in manifest component node."""
     return {
         "kind": "builtin",
         "identifier": identifier,
-        "version": CSA_BUILTIN_COMPONENT_VERSION,
+        "version": version,
         "configuration": dict(configuration),
     }

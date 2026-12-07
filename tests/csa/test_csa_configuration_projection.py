@@ -43,7 +43,7 @@ from variopt.algorithms.population.permutation import (
     SwapMutation,
 )
 from variopt.diversity import DiversityMetric, StructuredSpaceDiversityMetric
-from variopt.json_types import require_json_list, require_json_mapping
+from variopt.json_types import JSONValue, require_json_list, require_json_mapping
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
 from variopt.spaces import (
@@ -67,6 +67,31 @@ def component_descriptor(
         version=1,
         configuration={"mode": "test"},
     )
+
+
+def builtin_component_versions(value: JSONValue) -> dict[str, set[int]]:
+    """Return the versions recorded for each built-in component identifier."""
+    versions: dict[str, set[int]] = {}
+    pending: list[JSONValue] = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+
+        identifier = node.get("identifier")
+        version = node.get("version")
+        if (
+            node.get("kind") == "builtin"
+            and isinstance(identifier, str)
+            and isinstance(version, int)
+        ):
+            versions.setdefault(identifier, set()).add(version)
+        pending.extend(node.values())
+
+    return versions
 
 
 def integer_optimizer(
@@ -583,6 +608,35 @@ class CSAConfigurationProjectionTests:
         assert first_manifest.configuration["random_initialization"] == {
             "mode": "nondeterministic",
         }
+
+    def test_differential_evolution_operator_records_its_own_component_version(
+        self,
+    ) -> None:
+        space = ArraySpace(RealSpace(1e-4, 1.0, scale="log"), length=2)
+        profile = CSAProfile(
+            perturbation_schedule=CSAPerturbationSchedule(
+                regular_family=(
+                    CSAPerturbationSpec(DifferentialEvolutionVariation(space=space)),
+                ),
+                mutation_family=(CSAPerturbationSpec(BoundedMutation(space=space)),),
+            ),
+        )
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=4,
+            profile=profile,
+            random_state=5,
+        )
+
+        versions = builtin_component_versions(
+            optimizer.configuration_manifest().to_dict(),
+        )
+
+        assert versions.pop("variopt.operator.differential-evolution") == {2}
+        assert len(versions) > 0
+        assert all(
+            component_versions == {1} for component_versions in versions.values()
+        )
 
     def test_projects_local_route_adaptation_and_nested_score_models(self) -> None:
         space = IntegerSpace(-10, 10)
