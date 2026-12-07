@@ -1036,6 +1036,71 @@ class StudyStaleAsyncTests:
 
         assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
 
+    def test_run_stale_async_attempt_slot_budget_reports_evaluation_cost(
+        self,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=20),
+            objective=SquareObjective(),
+        )
+        optimizer = RollingStaleAsyncOptimizer(
+            proposals=(Proposal(candidate=4, proposal_id="p-1"),),
+        )
+        evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
+        study: StaleAsyncScalarStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, _ = study.run(
+            max_evaluations=1,
+            batch_size=1,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
+        )
+
+        assert tuple(record.proposal.proposal_id for record in report.records) == (
+            "p-1",
+        )
+        assert report.evaluation_count == 7
+
+    def test_run_stale_async_attempt_slot_budget_failure_reports_evaluation_cost(
+        self,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = TellFailingStaleAsyncOptimizer(
+            proposals=(Proposal(candidate=2, proposal_id="p-1"),),
+        )
+        evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
+        study: StaleAsyncScalarStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        try:
+            _ = study.run(
+                max_evaluations=1,
+                batch_size=1,
+                execution_model=STALE_ASYNC_EXECUTION_MODEL,
+                count_evaluation_cost=False,
+            )
+        except RuntimeError as raw_exception:
+            assert isinstance(raw_exception, StaleAsyncRunFailure)
+            exception: StaleAsyncRunFailure = raw_exception
+            assert type(raw_exception) is RunExecutionFailed
+        else:
+            pytest.fail("expected stale-async tell failure")
+
+        assert tuple(
+            record.proposal.proposal_id for record in exception.partial_report.records
+        ) == ("p-1",)
+        assert exception.partial_report.evaluation_count == 7
+
     def test_run_stale_async_materializes_payload_groups_before_feedback(self) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=20),

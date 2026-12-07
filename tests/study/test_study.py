@@ -85,7 +85,10 @@ from variopt.study.execution import (
     evaluate_attempts_sync,
     materialize_scalar_run_result,
 )
-from variopt.study.failures import build_checkpoint_safe_report_or_raise_cause
+from variopt.study.failures import (
+    build_checkpoint_safe_report_or_raise_cause,
+    build_run_report_or_raise_cause,
+)
 
 ScalarBatchStudy: TypeAlias = Study[
     int,
@@ -705,6 +708,35 @@ class StudyTests:
 
         with pytest.raises(AttributeError, match="lambda"):
             _ = pickle.dumps(exception)
+
+    def test_run_report_helper_rethrows_original_cause(self) -> None:
+        request = EvaluationRequest(
+            proposal=Proposal(candidate=1, proposal_id="p-1"),
+        )
+        record = Observation.from_objective_value(
+            request=request,
+            candidate=request.candidate,
+            value=1.0,
+            direction=OptimizationDirection.MINIMIZE,
+        )
+        success: EvaluationSuccess[int, Observation[int]] = EvaluationSuccess(
+            request=request,
+            payload=record,
+        )
+        cause = RuntimeError("original hard failure")
+
+        with pytest.raises(RuntimeError, match="original hard failure") as exc_info:
+            _ = build_run_report_or_raise_cause(
+                cause=cause,
+                successes=(success,),
+                evaluation_count=0,
+                trace=Trace(events=()),
+                failures=(),
+                candidate_equal=None,
+            )
+
+        assert exc_info.value is cause
+        assert type(cause.__cause__) is ValueError
 
     def test_checkpoint_safe_report_helper_rethrows_original_cause(self) -> None:
         request = EvaluationRequest(
@@ -2440,8 +2472,11 @@ class StudyTests:
         assert exception.checkpoint_safe_report is None
         assert exception.checkpoint_safe_state is None
 
-    def test_run_report_projection_failure_preserves_original_hard_failure(
+    @pytest.mark.parametrize("stop_at_checkpoint_boundary", [False, True])
+    def test_run_hard_failure_reports_kernel_cost_under_attempt_slot_budget(
         self,
+        *,
+        stop_at_checkpoint_boundary: bool,
     ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=10),
@@ -2461,55 +2496,33 @@ class StudyTests:
             kernel=RepeatingSubqueryKernel(),
         )
 
-        with pytest.raises(RuntimeError, match="hard evaluator failure 3") as exc_info:
+        try:
             _ = study.run(
                 max_evaluations=2,
                 batch_size=1,
                 count_evaluation_cost=False,
+                stop_at_checkpoint_boundary=stop_at_checkpoint_boundary,
             )
+        except RuntimeError as raw_exception:
+            assert isinstance(raw_exception, BatchQueueRunFailure)
+            exception: BatchQueueRunFailure = raw_exception
+            assert type(raw_exception) is RunExecutionFailed
+        else:
+            pytest.fail("expected hard evaluator failure")
 
-        assert type(exc_info.value) is RuntimeError
-        report_failure = exc_info.value.__cause__
-        assert type(report_failure) is ValueError
-        assert str(report_failure) == (
-            "evaluation_count must be at least the terminal attempt cost"
-        )
+        assert str(exception.cause) == "hard evaluator failure 3"
+        assert tuple(
+            record.proposal.proposal_id for record in exception.partial_report.records
+        ) == ("p-1",)
+        assert exception.partial_report.successes[0].evaluation_count == 2
+        assert exception.partial_report.evaluation_count == 2
 
-    def test_run_checkpoint_projection_failure_preserves_original_hard_failure(
-        self,
-    ) -> None:
-        problem = Problem(
-            space=IntegerSpace(low=0, high=10),
-            objective=SquareObjective(),
-        )
-        optimizer = BatchQueueOptimizer(
-            proposal_batches=[
-                (Proposal(candidate=2, proposal_id="p-1"),),
-                (Proposal(candidate=3, proposal_id="p-2"),),
-            ],
-        )
-        evaluator = HardFailingEvaluator(fail_on_call=3)
-        study: ScalarBatchStudy = Study(
-            problem=problem,
-            run_method=optimizer,
-            evaluator=evaluator,
-            kernel=RepeatingSubqueryKernel(),
-        )
-
-        with pytest.raises(RuntimeError, match="hard evaluator failure 3") as exc_info:
-            _ = study.run(
-                max_evaluations=2,
-                batch_size=1,
-                count_evaluation_cost=False,
-                stop_at_checkpoint_boundary=True,
-            )
-
-        assert type(exc_info.value) is RuntimeError
-        report_failure = exc_info.value.__cause__
-        assert type(report_failure) is ValueError
-        assert str(report_failure) == (
-            "evaluation_count must be at least the terminal attempt cost"
-        )
+        checkpoint_report = exception.checkpoint_safe_report
+        if stop_at_checkpoint_boundary:
+            assert checkpoint_report is not None
+            assert checkpoint_report.evaluation_count == 2
+        else:
+            assert checkpoint_report is None
 
     def test_run_does_not_wrap_keyboard_interrupt(self) -> None:
         problem = Problem(

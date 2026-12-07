@@ -8,6 +8,17 @@ format. Stability guarantees for the public surface are documented in the
 
 ## [Unreleased]
 
+### Fixed
+
+- With `count_evaluation_cost=False`, hard-failure reports and stale-async
+  reports now carry the logical evaluation cost reported by attempts, as
+  completed synchronous runs already did, instead of the completed attempt-slot
+  count. The slot count fell below the reported cost whenever an attempt
+  reported more than one evaluation, such as a local-search episode: a later
+  hard failure then surfaced as the original exception without a partial
+  report, and a stale-async run failed with `ValueError` while building its
+  report. Reports are unchanged when every attempt costs one evaluation.
+
 ## [0.3.0] - 2026-09-29
 
 ### Breaking
