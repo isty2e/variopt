@@ -78,6 +78,29 @@ def is_space_scalar_value(value: SpaceCandidateValue) -> TypeGuard[SpaceScalarVa
     return type(value) in {bool, int, float, str, bytes, bytearray}
 
 
+def require_independent_local_search_leaves(
+    space: SearchSpace[BoundaryT, StructuredCandidateT],
+) -> None:
+    """Reject an active leafwise search over coupled permutation positions.
+
+    Parameters
+    ----------
+    space : SearchSpace[BoundaryT, StructuredCandidateT]
+        Space in which local search would replace individual leaves.
+
+    Raises
+    ------
+    TypeError
+        If a permutation in the space has more than one position.
+    """
+    if has_coupled_permutation_positions(space):
+        msg = (
+            "structured local search requires leaves that can change "
+            "independently; PermutationSpace positions cannot"
+        )
+        raise TypeError(msg)
+
+
 @dataclass(frozen=True, slots=True)
 class StructuredDiscreteNeighborhood(
     FrozenGenericSlotsCompat, Generic[BoundaryT, StructuredCandidateT]
@@ -102,6 +125,8 @@ class StructuredDiscreteNeighborhood(
     def from_space(
         cls,
         space: SearchSpace[BoundaryT, StructuredCandidateT],
+        *,
+        search_enabled: bool = True,
     ) -> "StructuredDiscreteNeighborhood[BoundaryT, StructuredCandidateT]":
         """Normalize one search space into a discrete structured neighborhood.
 
@@ -109,6 +134,9 @@ class StructuredDiscreteNeighborhood(
         ----------
         space : SearchSpace[BoundaryT, StructuredCandidateT]
             Search space to normalize.
+        search_enabled : bool, default=True
+            Whether any proposal will search its neighbors. When all proposals
+            only need their original evaluation, leaf independence is not required.
 
         Returns
         -------
@@ -119,8 +147,8 @@ class StructuredDiscreteNeighborhood(
         ------
         TypeError
             If ``space`` is not a static-topology structured space with only
-            integer or categorical leaves, or if it contains a
-            ``PermutationSpace`` with more than one position.
+            integer or categorical leaves, or if search is enabled and it
+            contains a ``PermutationSpace`` with more than one position.
         ValueError
             If ``space`` exposes no editable leaf paths.
         """
@@ -138,12 +166,8 @@ class StructuredDiscreteNeighborhood(
             )
             raise TypeError(msg)
 
-        if has_coupled_permutation_positions(space):
-            msg = (
-                "structured hill climber requires leaves that can change "
-                "independently; PermutationSpace positions cannot"
-            )
-            raise TypeError(msg)
+        if search_enabled:
+            require_independent_local_search_leaves(space)
 
         leaf_paths = space.leaf_paths()
         if len(leaf_paths) == 0:

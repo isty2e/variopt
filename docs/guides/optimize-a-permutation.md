@@ -66,8 +66,9 @@ or nested in a record, tuple, or array:
 
 - `DifferentialEvolutionOptimizer` and CSA's `DifferentialEvolutionVariation`
   raise `TypeError` at construction.
-- The structured local-search kernels raise `TypeError` when they prepare a
-  search.
+- The structured local-search kernels raise `TypeError` if any proposal in the
+  batch enables search. A batch that explicitly disables search for every
+  proposal still evaluates the original permutations.
 - `CSAOptimizer.from_space_defaults(...)` derives permutation operators only
   when the whole space is a `PermutationSpace`. For a space that nests one,
   pass a `perturbation_schedule` whose operators preserve the permutation;

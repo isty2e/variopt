@@ -51,11 +51,11 @@ format. Stability guarantees for the public surface are documented in the
   `CSAOptimizer.from_space_defaults()` when it would install the derived
   perturbation schedule on a space that nests a permutation. A kernel's
   `TypeError` reaches a `Study` caller as the cause of `RunExecutionFailed`,
-  like its other space rejections, and like them it also applies to a request
-  whose local search is disabled; such a request was previously evaluated
-  without refinement. A supplied `perturbation_schedule` is used as before,
-  including one taken from `derive_csa_defaults()`, and a top-level
-  `PermutationSpace` keeps its derived permutation operators.
+  like its other space rejections. A batch whose proposals all disable local
+  search still evaluates each original proposal once. A supplied
+  `perturbation_schedule` is used as before, including one taken from
+  `derive_csa_defaults()`, and a top-level `PermutationSpace` keeps its
+  derived permutation operators.
 
 ## [0.3.0] - 2026-09-29
 
