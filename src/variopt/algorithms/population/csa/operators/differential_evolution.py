@@ -15,7 +15,10 @@ from .....spaces.types import SpaceCandidateValue
 from ...de.variation import (
     differential_evolution_variation as _differential_evolution_variation,
 )
-from ...de.variation import require_numeric_structured_space
+from ...de.variation import (
+    require_numeric_structured_space,
+    require_valid_mutation_range,
+)
 from .validation import (
     require_parent_count,
     require_structured_space,
@@ -62,14 +65,7 @@ class DifferentialEvolutionVariation(
         )
         object.__setattr__(self, "structured_space", structured_space)
 
-        mutation_low, mutation_high = self.mutation_range
-        if mutation_low > mutation_high:
-            msg = "mutation_range low must not exceed mutation_range high"
-            raise ValueError(msg)
-
-        if mutation_low < 0.0:
-            msg = "mutation_range low must be non-negative"
-            raise ValueError(msg)
+        require_valid_mutation_range(self.mutation_range)
 
         validate_probability(
             self.recombination_probability,

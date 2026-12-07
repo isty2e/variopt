@@ -37,6 +37,10 @@ format. Stability guarantees for the public surface are documented in the
   change for every CSA configuration that uses this operator, including spaces
   without log-scaled leaves, and a restore guard that compares against a
   manifest recorded by an earlier release rejects the checkpoint.
+- `DEProfile` and CSA's `DifferentialEvolutionVariation` now reject a
+  `mutation_range` with an infinite or NaN bound with `ValueError`. Such a
+  range was accepted; depending on the leaf type, the donor then was a bound
+  value or integer rounding raised during the run.
 - Components that change one leaf at a time now reject a `PermutationSpace`
   with more than one position, at the top level or nested in a record, tuple,
   or array, with `TypeError` before any evaluation. They previously accepted

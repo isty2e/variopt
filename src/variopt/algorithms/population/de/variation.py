@@ -1,6 +1,7 @@
 """Structured differential-evolution variation primitives."""
 
 from collections.abc import Sequence
+from math import isfinite
 from typing import TypeVar
 
 import numpy as np
@@ -60,6 +61,34 @@ def require_numeric_structured_space(
             raise TypeError(msg)
 
     return space
+
+
+def require_valid_mutation_range(mutation_range: tuple[float, float]) -> None:
+    """Reject a mutation-factor range that is unordered, negative, or not finite.
+
+    Parameters
+    ----------
+    mutation_range : tuple[float, float]
+        Inclusive range from which mutation factors are sampled.
+
+    Raises
+    ------
+    ValueError
+        If the low bound exceeds the high bound, the low bound is negative,
+        or either bound is infinite or NaN.
+    """
+    mutation_low, mutation_high = mutation_range
+    if mutation_low > mutation_high:
+        msg = "mutation_range low must not exceed mutation_range high"
+        raise ValueError(msg)
+
+    if mutation_low < 0.0:
+        msg = "mutation_range low must be non-negative"
+        raise ValueError(msg)
+
+    if not (isfinite(mutation_low) and isfinite(mutation_high)):
+        msg = "mutation_range bounds must be finite"
+        raise ValueError(msg)
 
 
 def differential_evolution_variation(

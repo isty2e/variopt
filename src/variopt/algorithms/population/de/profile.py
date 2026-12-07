@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing_extensions import override
 
 from ...profile import AlgorithmProfile
+from .variation import require_valid_mutation_range
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,14 +55,7 @@ class DEProfile(AlgorithmProfile[DEResolvedProfile]):
             Raised when the mutation range, crossover probability, or forced
             crossover count is invalid.
         """
-        mutation_low, mutation_high = self.mutation_range
-        if mutation_low > mutation_high:
-            msg = "mutation_range low must not exceed mutation_range high"
-            raise ValueError(msg)
-
-        if mutation_low < 0.0:
-            msg = "mutation_range low must be non-negative"
-            raise ValueError(msg)
+        require_valid_mutation_range(self.mutation_range)
 
         if not 0.0 <= self.recombination_probability <= 1.0:
             msg = "recombination_probability must be between 0.0 and 1.0"

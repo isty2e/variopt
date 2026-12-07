@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from math import exp, log
+from math import exp, inf, log, nan
 from typing import TypeVar
 
 import numpy as np
@@ -291,6 +291,29 @@ class DifferentialEvolutionOptimizerTests:
                     tail_space=IntegerSpace(0, 10),
                 ),
                 population_size=4,
+            )
+
+    @pytest.mark.parametrize(
+        "mutation_range",
+        [
+            (0.5, inf),
+            (inf, inf),
+            (nan, 1.0),
+            (0.5, nan),
+            (nan, nan),
+        ],
+    )
+    def test_non_finite_mutation_range_is_rejected(
+        self,
+        mutation_range: tuple[float, float],
+    ) -> None:
+        with pytest.raises(ValueError, match="mutation_range bounds must be finite"):
+            _ = DEProfile(mutation_range=mutation_range)
+
+        with pytest.raises(ValueError, match="mutation_range bounds must be finite"):
+            _ = DifferentialEvolutionVariation(
+                space=RealSpace(0.0, 1.0),
+                mutation_range=mutation_range,
             )
 
     def test_optimizer_rejects_permutation_positions(self) -> None:
