@@ -22,6 +22,10 @@ from .spaces import project_space
 BoundaryT = TypeVar("BoundaryT")
 CandidateT = TypeVar("CandidateT")
 
+# Version 2 forms donors on log-scaled leaves in log coordinates; version 1
+# combined raw values on every leaf.
+_DIFFERENTIAL_EVOLUTION_OPERATOR_VERSION = 2
+
 
 def project_sampler(
     sampler: CandidateSampler[CandidateT] | None,
@@ -151,6 +155,7 @@ def project_variation_operator(
                 "recombination_probability": operator.recombination_probability,
                 "n_cross": operator.n_cross,
             },
+            version=_DIFFERENTIAL_EVOLUTION_OPERATOR_VERSION,
         )
 
     if isinstance(operator, MixtureVariation):

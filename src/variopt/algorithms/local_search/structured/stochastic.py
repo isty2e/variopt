@@ -29,7 +29,12 @@ from ....kernel import (
 from ....problem import Problem
 from ....randomness import RandomSeed, RandomStateSnapshot
 from ....spaces import LeafPath
-from .neighborhood import BoundaryT, DiscreteLeafSpace, StructuredCandidateT
+from .neighborhood import (
+    BoundaryT,
+    DiscreteLeafSpace,
+    StructuredCandidateT,
+    require_independent_local_search_leaves,
+)
 from .runtime.episodes import (
     prepare_structured_request_local_runtime,
     structured_episode_has_random_state,
@@ -316,12 +321,14 @@ class StructuredStochasticNeighborhoodKernel(
         proposal_kernel_hint: ProposalKernelHint | None,
     ) -> int | None:
         """Return a finite cap when the proposal owns an RNG snapshot."""
-        del problem, request
+        del request
         context = structured_local_search_context(proposal_kernel_hint)
         if structured_episode_is_disabled(context):
             return 1
         if not structured_episode_has_random_state(context):
             return None
+
+        require_independent_local_search_leaves(problem.space)
         max_steps = structured_episode_max_steps(
             default_max_steps=self.max_steps,
             context=context,

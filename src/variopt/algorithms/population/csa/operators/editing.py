@@ -228,61 +228,6 @@ def mutate_leaf_value(
     return choices[random_index(len(choices), random_state)]
 
 
-def differential_leaf_value(
-    *,
-    space: RealSpace | IntegerSpace,
-    base_value: float,
-    differential_value_a: float,
-    differential_value_b: float,
-    mutation_factor: float,
-) -> float | int:
-    """Return a DE donor leaf value.
-
-    Parameters
-    ----------
-    space : RealSpace | IntegerSpace
-        Numeric leaf space that bounds the donor value.
-    base_value : float | int
-        Base leaf value.
-    differential_value_a : float | int
-        First differential source value.
-    differential_value_b : float | int
-        Second differential source value.
-    mutation_factor : float
-        Differential scaling factor.
-
-    Returns
-    -------
-    float | int
-        Donor leaf value projected back into the declared leaf bounds.
-
-    Raises
-    ------
-    TypeError
-        If integer differential evolution is requested with non-canonical
-        integer values.
-    """
-    if isinstance(space, RealSpace):
-        donor_value = float(base_value) + mutation_factor * (
-            float(differential_value_a) - float(differential_value_b)
-        )
-        return min(space.high, max(space.low, donor_value))
-
-    if (
-        type(base_value) is not int
-        or type(differential_value_a) is not int
-        or type(differential_value_b) is not int
-    ):
-        msg = "integer differential evolution requires canonical integer leaf values"
-        raise TypeError(msg)
-
-    donor_value = float(base_value) + mutation_factor * (
-        float(differential_value_a) - float(differential_value_b)
-    )
-    rounded_value = round(donor_value)
-    return min(space.high, max(space.low, rounded_value))
-
-
 def require_scalar_leaf_value(value: SpaceCandidateValue) -> SpaceScalarValue:
     """Return a scalar leaf value or raise.
 

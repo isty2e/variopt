@@ -38,6 +38,7 @@ from .common import (
     StudyPayloadT,
     StudyRecordT,
     build_evaluation_requests,
+    ledger_evaluation_count,
     supports_attempt_batch_sessions,
 )
 from .validation import require_async_evaluator, validate_execution_request
@@ -451,16 +452,14 @@ def run_stale_async(
                         )
                         if unmetered_evaluation_count > 0:
                             evaluation_budget.consume(unmetered_evaluation_count)
-                        step_evaluation_count = group_evaluation_count
                     else:
                         record_budget_remaining -= completed_group.attempt_count
-                        step_evaluation_count = completed_group.attempt_count
                     step = StudyAssimilatedStep[
                         CandidateT,
                         StudyRecordT,
                     ].from_attempts(
                         feedback_group,
-                        evaluation_count=step_evaluation_count,
+                        evaluation_count=group_evaluation_count,
                     )
                     run_history.append_step(step)
                     next_state = study.run_method.tell_attempts(
@@ -533,17 +532,15 @@ def run_stale_async(
         raise
     except Exception as exception:  # noqa: BLE001 - wrap stale-async failures
         _cancel_active_stale_async_sessions(active_sessions)
-        current_evaluation_count = (
-            max_evaluations - record_budget_remaining
-            if evaluation_budget is None
-            else max_evaluations - evaluation_budget.remaining
-        )
         run_history.raise_run_execution_failed(
             cause=exception,
             state=state,
             safe_snapshot=safe_snapshot,
             candidate_equal=study.problem.space.candidates_equal,
-            evaluation_count=current_evaluation_count,
+            evaluation_count=ledger_evaluation_count(
+                max_evaluations=max_evaluations,
+                evaluation_budget=evaluation_budget,
+            ),
         )
     except BaseException:
         _cancel_active_stale_async_sessions(active_sessions)

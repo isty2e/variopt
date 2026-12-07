@@ -8,6 +8,55 @@ format. Stability guarantees for the public surface are documented in the
 
 ## [Unreleased]
 
+### Fixed
+
+- With `count_evaluation_cost=False`, hard-failure reports and stale-async
+  reports now carry the logical evaluation cost reported by attempts, as
+  completed synchronous runs already did, instead of the completed attempt-slot
+  count. The slot count fell below the reported cost whenever an attempt
+  reported more than one evaluation, such as a local-search episode: a later
+  hard failure then surfaced as the original exception without a partial
+  report, and a stale-async run failed with `ValueError` while building its
+  report. Reports are unchanged when every attempt costs one evaluation.
+- `CSAOptimizer.state_from_dict()` no longer depends on the key order of
+  serialized `RecordSpace` candidates when it uses the built-in candidate
+  codec. A checkpoint written with reordered mapping keys, for example by
+  `json.dumps(..., sort_keys=True)`, previously failed to restore with
+  `ValueError` whenever a record's fields were not declared in that order.
+  Field names and leaf value types are validated as before.
+- Differential evolution now forms donors for log-scaled `RealSpace` and
+  `IntegerSpace` leaves in log coordinates, as those spaces document, and
+  clamps them at the coordinate bounds. Donors were previously computed from
+  raw values, so a step depended on the magnitude of the parents instead of
+  their ratio. Both `DifferentialEvolutionOptimizer` and CSA's
+  `DifferentialEvolutionVariation` operator are affected. Same-seed runs change
+  only for spaces with a log-scaled leaf; linear leaves keep their arithmetic
+  and trajectories.
+  The built-in component version that `CSAConfigurationManifest` records for
+  `DifferentialEvolutionVariation` is now 2. Manifest fingerprints therefore
+  change for every CSA configuration that uses this operator, including spaces
+  without log-scaled leaves, and a restore guard that compares against a
+  manifest recorded by an earlier release rejects the checkpoint.
+- `DEProfile` and CSA's `DifferentialEvolutionVariation` now reject a
+  `mutation_range` with an infinite or NaN bound with `ValueError`. Such a
+  range was accepted; depending on the leaf type, the donor then was a bound
+  value or integer rounding raised during the run.
+- Components that change one leaf at a time now reject a `PermutationSpace`
+  with more than one position, at the top level or nested in a record, tuple,
+  or array, with `TypeError` before any evaluation. They previously accepted
+  the space and failed during the run with `permutation candidate must not
+  contain duplicate entries`. This applies to `DifferentialEvolutionOptimizer`
+  and CSA's `DifferentialEvolutionVariation` at construction, to the structured
+  local-search kernels when they prepare a search, and to
+  `CSAOptimizer.from_space_defaults()` when it would install the derived
+  perturbation schedule on a space that nests a permutation. A kernel's
+  `TypeError` reaches a `Study` caller as the cause of `RunExecutionFailed`,
+  like its other space rejections. A batch whose proposals all disable local
+  search still evaluates each original proposal once. A supplied
+  `perturbation_schedule` is used as before, including one taken from
+  `derive_csa_defaults()`, and a top-level `PermutationSpace` keeps its
+  derived permutation operators.
+
 ## [0.3.0] - 2026-09-29
 
 ### Breaking

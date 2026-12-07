@@ -9,6 +9,7 @@ from variopt.generic_runtime import FrozenGenericSlotsCompat
 from ....diversity import StructuredSpaceDiversityMetric
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import PermutationSpace, StructuredSearchSpace
+from ....spaces.leaf_independence import has_coupled_permutation_positions
 from ....spaces.types import SpaceCandidateValue
 from ..permutation.operators import InversionMutation, OrderCrossover, SwapMutation
 from .generation.perturbation import CSAPerturbationSchedule, CSAPerturbationSpec
@@ -212,6 +213,13 @@ def derive_csa_defaults(
     CSADefaultComponents[BoundaryT, CandidateT] | CSADefaultComponents[Sequence[int], tuple[int, ...]]
         Default sampler, diversity metric, and perturbation schedule for the
         supplied structured space.
+
+    Notes
+    -----
+    Only a top-level ``PermutationSpace`` receives permutation operators. For
+    a space that nests one, the derived schedule changes positions
+    independently and produces invalid candidates;
+    ``CSAOptimizer.from_space_defaults`` refuses to install it.
     """
     if isinstance(space, PermutationSpace):
         return derive_permutation_csa_defaults(
@@ -279,4 +287,25 @@ def derive_csa_defaults(
         sampler=SearchSpaceSampler(space=space),
         diversity_metric=StructuredSpaceDiversityMetric(space=space),
         perturbation_schedule=perturbation_schedule,
+    )
+
+
+def derived_schedule_keeps_candidates_valid(
+    space: StructuredSearchSpace[BoundaryT, CandidateT],
+) -> bool:
+    """Return whether the derived perturbation schedule keeps candidates valid.
+
+    Parameters
+    ----------
+    space : StructuredSearchSpace[BoundaryT, CandidateT]
+        Structured search space passed to ``derive_csa_defaults``.
+
+    Returns
+    -------
+    bool
+        ``False`` when ``space`` nests a ``PermutationSpace`` whose positions
+        the derived leafwise operators would change independently.
+    """
+    return isinstance(space, PermutationSpace) or not (
+        has_coupled_permutation_positions(space)
     )

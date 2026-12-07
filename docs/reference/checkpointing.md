@@ -91,6 +91,13 @@ The structured codec is JSON-safe and bounded. Candidate payloads must be
 acyclic and must not exceed the codec nesting-depth limit. Malformed in-memory
 payloads are rejected before interpreter recursion failures occur.
 
+On restore, the built-in codec reads the fields of `RecordSpace` candidates by
+name, including records nested in `TupleSpace` and `ArraySpace`. A serializer
+that reorders mapping keys, such as `json.dumps(..., sort_keys=True)`, leaves
+the restored state unchanged. Field names and leaf value types must still match
+the space exactly. A custom `candidate_from_dict` callback must return
+candidates that already pass the space's `validate`.
+
 ## Terminal results
 
 `RunReport`, `RunResult`, and `NondominatedRunSurface` are terminal result

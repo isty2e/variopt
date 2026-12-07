@@ -525,10 +525,15 @@ def prepare_structured_local_search_runtime(
         Prepared runtime bundle reused by structured local-search kernels for
         this query.
     """
+    hints = query.proposal_kernel_hints
+    search_enabled = hints is None or any(
+        not isinstance(hint, ProposalLocalSearchContext) or hint.enabled
+        for hint in hints
+    )
     neighborhood = StructuredDiscreteNeighborhood[
         BoundaryT,
         StructuredCandidateT,
-    ].from_space(query.problem.space)
+    ].from_space(query.problem.space, search_enabled=search_enabled)
     default_schedule = tuple(
         zip(
             neighborhood.leaf_paths,

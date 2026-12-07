@@ -44,10 +44,13 @@ from variopt.kernel import (
     ProposalBatchQuery,
     ProposalKernelHint,
     ProposalLocalSearchContext,
+    RequestLocalEpisode,
+    RequestLocalEpisodeKernel,
 )
 from variopt.randomness import RandomStateSnapshot
 from variopt.spaces import (
     LeafPath,
+    PermutationSpace,
     RecordCandidate,
     RecordSpace,
     SpaceBoundaryValue,
@@ -173,6 +176,14 @@ class UnsupportedRecordObjective(Objective[RecordCandidate]):
     def evaluate(self, candidate: RecordCandidate) -> float:
         _ = candidate
         return 0.0
+
+
+class FixedOrderObjective(Objective[tuple[tuple[int, ...], ...]]):
+    """Constant objective over one-position permutations."""
+
+    @override
+    def evaluate(self, candidate: tuple[tuple[int, ...], ...]) -> float:
+        return float(len(candidate))
 
 
 class PairMoveObjective(Objective[tuple[int, ...]]):
@@ -910,6 +921,193 @@ class StructuredHillClimbKernelTests:
 
         with pytest.raises(TypeError, match="IntegerSpace or CategoricalSpace"):
             _ = kernel.run(query, evaluate_query_directly)
+
+    def test_rejects_permutation_positions(self) -> None:
+        problem = Problem(
+            space=PermutationSpace(4),
+            objective=ArrayIntegerObjective(),
+        )
+        kernel = StructuredHillClimbKernel[Sequence[int], tuple[int, ...]](
+            max_steps=4,
+        )
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=(3, 2, 1, 0), proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.run(query, evaluate_query_directly)
+
+    def test_rejects_nested_permutation_positions(self) -> None:
+        problem = Problem(
+            space=RecordSpace(
+                level=IntegerSpace(0, 5),
+                order=PermutationSpace(4),
+            ),
+            objective=UnsupportedRecordObjective(),
+        )
+        kernel = StructuredHillClimbKernel[
+            Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+            RecordCandidate,
+        ](max_steps=4)
+        candidate = problem.space.normalize({"level": 1, "order": (3, 2, 1, 0)})
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=candidate, proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.run(query, evaluate_query_directly)
+
+    def test_accepts_one_position_permutation(self) -> None:
+        problem = Problem(
+            space=ArraySpace(PermutationSpace(1), length=3),
+            objective=FixedOrderObjective(),
+        )
+        kernel = StructuredHillClimbKernel[
+            Sequence[Sequence[int]],
+            tuple[tuple[int, ...], ...],
+        ](max_steps=4)
+        query = ProposalBatchQuery(
+            problem=problem,
+            proposals=(Proposal(candidate=((0,), (0,), (0,)), proposal_id="p-1"),),
+            execution_resources=self.make_execution_resources(),
+        )
+
+        outcomes = kernel.run(query, evaluate_query_directly).successes
+
+        assert outcomes[0].scalar_observation().candidate == ((0,), (0,), (0,))
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [
+        StructuredHillClimbKernel[Sequence[int], tuple[int, ...]](),
+        StructuredScheduledLocalSearchKernel[Sequence[int], tuple[int, ...]](),
+        StructuredStochasticNeighborhoodKernel[Sequence[int], tuple[int, ...]](),
+        StructuredIteratedLocalSearchKernel[Sequence[int], tuple[int, ...]](),
+        StructuredVariableNeighborhoodKernel[Sequence[int], tuple[int, ...]](
+            stages=(
+                StructuredVariableNeighborhoodStage.sampled_leafwise_first_improvement(
+                    max_neighbors_per_step=2,
+                ),
+            ),
+        ),
+    ],
+    ids=["hill-climb", "scheduled", "sampled", "iterated", "variable-neighborhood"],
+)
+class StructuredPermutationRequestTests:
+    @pytest.mark.parametrize(
+        "request_local", [False, True], ids=["coordinator", "episode"]
+    )
+    def test_disabled_requests_evaluate_original_permutations_in_order(
+        self,
+        kernel: RequestLocalEpisodeKernel[
+            Sequence[int], tuple[int, ...], ObservationPayload
+        ],
+        request_local: bool,
+    ) -> None:
+        problem = Problem(space=PermutationSpace(4), objective=ArrayIntegerObjective())
+        proposals = (
+            Proposal(candidate=(3, 2, 1, 0), proposal_id="p-1"),
+            Proposal(candidate=(1, 0, 3, 2), proposal_id="p-2"),
+        )
+        hint = ProposalLocalSearchContext(enabled=False)
+        evaluator = SequentialEvaluator[Sequence[int], tuple[int, ...]]()
+        resources = evaluator.execution_resources()
+
+        if request_local:
+            episodes: list[
+                RequestLocalEpisode[Sequence[int], tuple[int, ...], ObservationPayload]
+            ] = []
+            for index, proposal in enumerate(proposals):
+                request = EvaluationRequest(proposal=proposal)
+                limit = kernel.preferred_request_local_evaluation_limit(
+                    problem=problem,
+                    request=request,
+                    proposal_kernel_hint=hint,
+                )
+                assert limit == 1
+                episodes.append(
+                    RequestLocalEpisode(
+                        request_index=index,
+                        request=request,
+                        kernel=kernel,
+                        proposal_kernel_hint=hint,
+                        random_state_snapshot=None,
+                        evaluation_limit=limit,
+                        execution_resources=resources,
+                    ),
+                )
+            attempts = evaluator.evaluate_request_local_episodes(problem, episodes)
+        else:
+            budget = EvaluationBudget(10)
+            attempts = kernel.run(
+                ProposalBatchQuery(
+                    problem=problem,
+                    proposals=proposals,
+                    execution_resources=resources,
+                    proposal_kernel_hints=(hint, hint),
+                    evaluation_budget=budget,
+                ),
+                evaluate_query_directly,
+            )
+            assert budget.remaining == 8
+
+        assert attempts.evaluation_count == 2
+        assert len(attempts.successes) == 2
+        for success, proposal in zip(attempts.successes, proposals, strict=True):
+            assert success.request.proposal == proposal
+            assert success.candidate == proposal.candidate
+            assert success.evaluation_count == 1
+            assert success.refinement is None
+
+    def test_enabled_permutation_rejects_mixed_batch_before_any_evaluation(
+        self,
+        kernel: RequestLocalEpisodeKernel[
+            Sequence[int], tuple[int, ...], ObservationPayload
+        ],
+    ) -> None:
+        budget = EvaluationBudget(10)
+        query = ProposalBatchQuery(
+            problem=Problem(
+                space=PermutationSpace(4), objective=ArrayIntegerObjective()
+            ),
+            proposals=(
+                Proposal(candidate=(3, 2, 1, 0), proposal_id="p-1"),
+                Proposal(candidate=(1, 0, 3, 2), proposal_id="p-2"),
+            ),
+            execution_resources=SequentialEvaluator[
+                Sequence[int], tuple[int, ...]
+            ]().execution_resources(),
+            proposal_kernel_hints=(ProposalLocalSearchContext(enabled=False), None),
+            evaluation_budget=budget,
+        )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.run(query, evaluate_query_directly)
+
+        assert budget.remaining == 10
+
+    def test_enabled_permutation_rejects_request_before_offering_episode_limit(
+        self,
+        kernel: RequestLocalEpisodeKernel[
+            Sequence[int], tuple[int, ...], ObservationPayload
+        ],
+    ) -> None:
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = kernel.preferred_request_local_evaluation_limit(
+                problem=Problem(
+                    space=PermutationSpace(4),
+                    objective=ArrayIntegerObjective(),
+                ),
+                request=EvaluationRequest(proposal=Proposal(candidate=(3, 2, 1, 0))),
+                proposal_kernel_hint=ProposalLocalSearchContext(
+                    random_state_snapshot=RandomStateSnapshot.from_seed(17),
+                ),
+            )
 
 
 class StructuredScheduledLocalSearchKernelTests:

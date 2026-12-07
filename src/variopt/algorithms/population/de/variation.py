@@ -1,12 +1,14 @@
 """Structured differential-evolution variation primitives."""
 
 from collections.abc import Sequence
+from math import isfinite
 from typing import TypeVar
 
 import numpy as np
 
 from ....randomness import random_state_choice_indices_without_replacement
 from ....spaces import IntegerSpace, RealSpace, SearchSpace, StructuredSearchSpace
+from ....spaces.leaf_independence import has_coupled_permutation_positions
 from ....spaces.structured import LeafPath
 from ....spaces.types import SpaceCandidateValue
 
@@ -32,7 +34,8 @@ def require_numeric_structured_space(
     Raises
     ------
     TypeError
-        If ``space`` is not structured or exposes non-numeric leaves.
+        If ``space`` is not structured, exposes non-numeric leaves, or
+        contains a ``PermutationSpace`` with more than one position.
     ValueError
         If ``space`` does not expose any editable leaves.
     """
@@ -45,12 +48,47 @@ def require_numeric_structured_space(
         msg = "differential evolution requires at least one editable structured leaf"
         raise ValueError(msg)
 
+    if has_coupled_permutation_positions(space):
+        msg = (
+            "differential evolution requires leaves that can change "
+            "independently; PermutationSpace positions cannot"
+        )
+        raise TypeError(msg)
+
     for path in leaf_paths:
         if not isinstance(space.leaf_space_at_path(path), (RealSpace, IntegerSpace)):
             msg = "space must contain only numeric leaves for differential evolution"
             raise TypeError(msg)
 
     return space
+
+
+def require_valid_mutation_range(mutation_range: tuple[float, float]) -> None:
+    """Reject a mutation-factor range that is unordered, negative, or not finite.
+
+    Parameters
+    ----------
+    mutation_range : tuple[float, float]
+        Inclusive range from which mutation factors are sampled.
+
+    Raises
+    ------
+    ValueError
+        If the low bound exceeds the high bound, the low bound is negative,
+        or either bound is infinite or NaN.
+    """
+    mutation_low, mutation_high = mutation_range
+    if mutation_low > mutation_high:
+        msg = "mutation_range low must not exceed mutation_range high"
+        raise ValueError(msg)
+
+    if mutation_low < 0.0:
+        msg = "mutation_range low must be non-negative"
+        raise ValueError(msg)
+
+    if not (isfinite(mutation_low) and isfinite(mutation_high)):
+        msg = "mutation_range bounds must be finite"
+        raise ValueError(msg)
 
 
 def differential_evolution_variation(
@@ -287,8 +325,31 @@ def differential_leaf_value(
     ------
     TypeError
         If an integer leaf receives non-canonical integer values.
+    ValueError
+        If a log-scaled leaf receives a value outside its bounds.
+
+    Notes
+    -----
+    A log-scaled leaf forms the donor in the leaf's log coordinates and clamps
+    it at the coordinate bounds, so parent differences act as ratios. A linear
+    leaf uses the values themselves.
     """
     if isinstance(space, RealSpace):
+        if space.scale == "log":
+            return space.project_coordinate(
+                _clamped_donor_coordinate(
+                    coordinate_bounds=space.coordinate_bounds(),
+                    base_coordinate=space.to_coordinate(float(base_value)),
+                    differential_coordinate_a=space.to_coordinate(
+                        float(differential_value_a),
+                    ),
+                    differential_coordinate_b=space.to_coordinate(
+                        float(differential_value_b),
+                    ),
+                    mutation_factor=mutation_factor,
+                ),
+            )
+
         donor_value = float(base_value) + mutation_factor * (
             float(differential_value_a) - float(differential_value_b)
         )
@@ -302,8 +363,34 @@ def differential_leaf_value(
         msg = "integer differential evolution requires canonical integer leaf values"
         raise TypeError(msg)
 
+    if space.scale == "log":
+        return space.project_coordinate(
+            _clamped_donor_coordinate(
+                coordinate_bounds=space.coordinate_bounds(),
+                base_coordinate=space.to_coordinate(base_value),
+                differential_coordinate_a=space.to_coordinate(differential_value_a),
+                differential_coordinate_b=space.to_coordinate(differential_value_b),
+                mutation_factor=mutation_factor,
+            ),
+        )
+
     donor_value = float(base_value) + mutation_factor * (
         float(differential_value_a) - float(differential_value_b)
     )
     rounded_value = round(donor_value)
     return min(space.high, max(space.low, rounded_value))
+
+
+def _clamped_donor_coordinate(
+    *,
+    coordinate_bounds: tuple[float, float],
+    base_coordinate: float,
+    differential_coordinate_a: float,
+    differential_coordinate_b: float,
+    mutation_factor: float,
+) -> float:
+    coordinate_low, coordinate_high = coordinate_bounds
+    donor_coordinate = base_coordinate + mutation_factor * (
+        differential_coordinate_a - differential_coordinate_b
+    )
+    return min(coordinate_high, max(coordinate_low, donor_coordinate))

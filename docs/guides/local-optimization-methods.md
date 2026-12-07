@@ -50,6 +50,11 @@ also require many function evaluations.
 
 Use `StructuredHillClimbKernel` when every leaf is `IntegerSpace` or
 `CategoricalSpace` and deterministic one-leaf first improvement is affordable.
+Editing one position of a `PermutationSpace` with more than one position
+would duplicate an entry. If any proposal in the batch enables local search,
+the structured kernels reject that space before evaluation. If every proposal
+explicitly disables search, the kernel evaluates the originals without
+refining them.
 
 Move to another discrete kernel only when the corresponding neighborhood law is
 part of the optimization intent:

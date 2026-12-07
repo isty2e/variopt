@@ -60,6 +60,20 @@ Generic numeric crossover can create duplicates or omit values and is therefore
 not valid for this space. `OrderCrossover`, `SwapMutation`, and
 `InversionMutation` preserve permutation candidates.
 
+Built-in components that change one position at a time reject a
+`PermutationSpace` with more than one position, whether it is the whole space
+or nested in a record, tuple, or array:
+
+- `DifferentialEvolutionOptimizer` and CSA's `DifferentialEvolutionVariation`
+  raise `TypeError` at construction.
+- The structured local-search kernels raise `TypeError` if any proposal in the
+  batch enables search. A batch that explicitly disables search for every
+  proposal still evaluates the original permutations.
+- `CSAOptimizer.from_space_defaults(...)` derives permutation operators only
+  when the whole space is a `PermutationSpace`. For a space that nests one,
+  pass a `perturbation_schedule` whose operators preserve the permutation;
+  without one it raises `TypeError`.
+
 ## Run the study
 
 ```python

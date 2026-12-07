@@ -1,5 +1,6 @@
 """Regression tests for CSA safe-boundary checkpoint snapshots."""
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
@@ -134,6 +135,23 @@ class _CategoricalRankObjective(Objective[int]):
     @override
     def evaluate(self, candidate: int) -> float:
         return float(candidate)
+
+
+class _NestedRecordObjective(Objective[RecordCandidate]):
+    """Record objective over one real field and one nested record field."""
+
+    @override
+    def evaluate(self, candidate: RecordCandidate) -> float:
+        scale = candidate["scale"]
+        layer = candidate["layer"]
+        assert isinstance(scale, float)
+        assert isinstance(layer, RecordCandidate)
+
+        width = layer["width"]
+        depth = layer["depth"]
+        assert isinstance(width, int)
+        assert isinstance(depth, int)
+        return (scale - 0.25) ** 2 + float(width + depth)
 
 
 def _advance_to_safe_boundary(
@@ -1342,6 +1360,79 @@ class CSAOptimizerCheckpointTests:
         assert restored_candidate == candidate
         space.validate(restored_candidate)
         assert optimizer.state_to_dict(restored) == snapshot
+
+    def test_default_checkpoint_restore_ignores_serialized_record_key_order(
+        self,
+    ) -> None:
+        space = RecordSpace(
+            scale=RealSpace(0.0, 1.0),
+            layer=RecordSpace(
+                width=IntegerSpace(1, 8),
+                depth=IntegerSpace(0, 5),
+            ),
+        )
+
+        def build_study() -> tuple[
+            Study[
+                Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+                RecordCandidate,
+                CSAEngineState[RecordCandidate],
+                ObservationPayload,
+                Observation[RecordCandidate],
+            ],
+            CSAOptimizer[
+                Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+                RecordCandidate,
+            ],
+        ]:
+            optimizer: CSAOptimizer[
+                Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+                RecordCandidate,
+            ] = CSAOptimizer.from_space_defaults(
+                space=space,
+                bank_capacity=6,
+                profile=CSAProfile(seed_count=3),
+                random_state=7,
+            )
+            study = Study(
+                problem=Problem(space=space, objective=_NestedRecordObjective()),
+                run_method=optimizer,
+                evaluator=SequentialEvaluator[
+                    Mapping[str, SpaceBoundaryValue] | RecordCandidate,
+                    RecordCandidate,
+                ](),
+            )
+            return study, optimizer
+
+        continuous_study, continuous_optimizer = build_study()
+        _, checkpoint_state = continuous_study.run(
+            max_evaluations=12,
+            stop_at_checkpoint_boundary=True,
+        )
+        snapshot = continuous_optimizer.state_to_dict(checkpoint_state)
+        key_sorted_snapshot: dict[str, JSONValue] = json.loads(
+            json.dumps(snapshot, sort_keys=True),
+        )
+        continuous_report, continuous_state = continuous_study.run(
+            max_evaluations=12,
+            initial_state=checkpoint_state,
+            stop_at_checkpoint_boundary=True,
+        )
+
+        resumed_study, resumed_optimizer = build_study()
+        restored_state = resumed_optimizer.state_from_dict(key_sorted_snapshot)
+        resumed_report, resumed_state = resumed_study.run(
+            max_evaluations=12,
+            initial_state=restored_state,
+            stop_at_checkpoint_boundary=True,
+        )
+
+        assert len(checkpoint_state.banking_state.bank.entries) > 0
+        assert resumed_optimizer.state_to_dict(restored_state) == snapshot
+        assert resumed_report == continuous_report
+        assert resumed_optimizer.state_to_dict(
+            resumed_state,
+        ) == continuous_optimizer.state_to_dict(continuous_state)
 
     def test_custom_checkpoint_decoder_must_return_valid_space_candidate(self) -> None:
         space = RecordSpace(

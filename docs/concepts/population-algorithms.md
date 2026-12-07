@@ -9,7 +9,9 @@ variation differently.
 
 Differential Evolution treats population differences as search directions. It
 combines numeric candidates through mutation and recombination, making it a
-natural broad baseline for continuous spaces.
+natural broad baseline for continuous spaces. Differences follow each leaf's
+declared scale: a log-scaled leaf combines parents in log coordinates, so a
+difference acts as a ratio.
 
 Its main control surface is compact: population size, mutation range,
 recombination probability, and crossover count. That simplicity is useful when

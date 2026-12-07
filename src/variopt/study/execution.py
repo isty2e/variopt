@@ -66,6 +66,7 @@ from .common import (
     StudyPayloadT,
     StudyRecordT,
     build_evaluation_requests,
+    ledger_evaluation_count,
     open_attempt_run_scope,
     supports_attempt_batches,
 )
@@ -488,18 +489,6 @@ def _current_remaining_budget(
     return evaluation_budget.remaining
 
 
-def _current_evaluation_count(
-    *,
-    max_evaluations: int,
-    evaluation_budget: EvaluationBudget | None,
-    record_budget_remaining: int,
-) -> int:
-    """Return the current terminal accounting projection."""
-    if evaluation_budget is None:
-        return max_evaluations - record_budget_remaining
-    return max_evaluations - evaluation_budget.remaining
-
-
 @dataclass(slots=True)
 class _DirectScalarRunHistory(Generic[CandidateT, RunMethodStateT]):
     """Canonical terminal history for the fused direct scalar success path."""
@@ -754,10 +743,9 @@ def _optimize_direct_scalar_sequential(
         except Exception as exception:  # noqa: BLE001 - wrap execution failures
             run_history.raise_run_execution_failed(
                 cause=exception,
-                evaluation_count=_current_evaluation_count(
+                evaluation_count=ledger_evaluation_count(
                     max_evaluations=max_evaluations,
                     evaluation_budget=evaluation_budget,
-                    record_budget_remaining=record_budget_remaining,
                 ),
                 state=state,
                 safe_snapshot=safe_snapshot,
@@ -1293,10 +1281,9 @@ def run(
             except Exception as exception:  # noqa: BLE001 - wrap execution failures
                 run_history.raise_run_execution_failed(
                     cause=exception,
-                    evaluation_count=_current_evaluation_count(
+                    evaluation_count=ledger_evaluation_count(
                         max_evaluations=max_evaluations,
                         evaluation_budget=evaluation_budget,
-                        record_budget_remaining=record_budget_remaining,
                     ),
                     state=state,
                     safe_snapshot=safe_snapshot,

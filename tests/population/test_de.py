@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from math import exp, inf, log, nan
 from typing import TypeVar
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 from typing_extensions import override
 
 from variopt import (
+    ArraySpace,
     CategoricalSpace,
     EvaluationAttemptBatch,
     EvaluationFailure,
@@ -18,22 +20,29 @@ from variopt import (
     Observation,
     Problem,
     Proposal,
+    RealSpace,
+    Study,
     UnsupportedEvaluationFailureError,
 )
+from variopt.algorithms.population.csa import DifferentialEvolutionVariation
 from variopt.algorithms.population.de import (
     DEProfile,
     DifferentialEvolutionOptimizer,
 )
+from variopt.algorithms.population.de.variation import differential_evolution_variation
 from variopt.evaluators import SequentialEvaluator
 from variopt.sampling import CandidateSampler
 from variopt.spaces import (
     LeafPath,
+    PermutationSpace,
     StructuredLeafSpace,
     StructuredSearchSpace,
+    TupleSpace,
 )
-from variopt.spaces.types import SpaceCandidateValue
+from variopt.spaces.types import SpaceBoundaryValue, SpaceCandidateValue
 
 CandidateT = TypeVar("CandidateT")
+NumericLeafT = TypeVar("NumericLeafT", int, float)
 ConditionalNumericCandidate = tuple[int, int]
 
 
@@ -168,6 +177,65 @@ class CyclingIntegerSampler(CandidateSampler[int]):
         return value
 
 
+class RecordingDecadeObjective(Objective[tuple[float, ...]]):
+    """Quadratic objective over one coordinate transform that records candidates."""
+
+    to_coordinate: bool
+    candidates: list[tuple[float, ...]]
+
+    def __init__(self, *, to_coordinate: bool) -> None:
+        self.to_coordinate = to_coordinate
+        self.candidates = []
+
+    @override
+    def evaluate(self, candidate: tuple[float, ...]) -> float:
+        self.candidates.append(candidate)
+        coordinates = (
+            tuple(log(value) for value in candidate)
+            if self.to_coordinate
+            else candidate
+        )
+        return float(sum((coordinate + 7.0) ** 2 for coordinate in coordinates))
+
+
+def _single_leaf_donor(
+    space: ArraySpace[NumericLeafT, NumericLeafT],
+    *,
+    base: NumericLeafT,
+    first: NumericLeafT,
+    second: NumericLeafT,
+    mutation_factor: float,
+) -> NumericLeafT:
+    """Return the donor of a one-leaf array space, which crossover must select."""
+    child = differential_evolution_variation(
+        space=space,
+        target_parent=(base,),
+        base_parent=(base,),
+        differential_parent_a=(first,),
+        differential_parent_b=(second,),
+        mutation_factor=mutation_factor,
+        recombination_probability=0.0,
+        n_cross=1,
+        random_state=np.random.RandomState(0),
+    )
+    return child[0]
+
+
+class LevelBesideOrderObjective(Objective[tuple[SpaceCandidateValue, ...]]):
+    """Cost of an integer level stored beside a permutation, recording candidates."""
+
+    def __init__(self) -> None:
+        self.evaluated: list[tuple[SpaceCandidateValue, ...]] = []
+
+    @override
+    def evaluate(self, candidate: tuple[SpaceCandidateValue, ...]) -> float:
+        self.evaluated.append(candidate)
+        level = candidate[0]
+        assert isinstance(level, int)
+
+        return float(level)
+
+
 class DifferentialEvolutionOptimizerTests:
     """Regression tests for the native DE optimizer."""
 
@@ -223,6 +291,73 @@ class DifferentialEvolutionOptimizerTests:
                     tail_space=IntegerSpace(0, 10),
                 ),
                 population_size=4,
+            )
+
+    @pytest.mark.parametrize(
+        "mutation_range",
+        [
+            (0.5, inf),
+            (inf, inf),
+            (nan, 1.0),
+            (0.5, nan),
+            (nan, nan),
+        ],
+    )
+    def test_non_finite_mutation_range_is_rejected(
+        self,
+        mutation_range: tuple[float, float],
+    ) -> None:
+        with pytest.raises(ValueError, match="mutation_range bounds must be finite"):
+            _ = DEProfile(mutation_range=mutation_range)
+
+        with pytest.raises(ValueError, match="mutation_range bounds must be finite"):
+            _ = DifferentialEvolutionVariation(
+                space=RealSpace(0.0, 1.0),
+                mutation_range=mutation_range,
+            )
+
+    def test_optimizer_rejects_permutation_positions(self) -> None:
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionOptimizer(
+                space=PermutationSpace(5),
+                population_size=4,
+            )
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionOptimizer(
+                space=TupleSpace(IntegerSpace(0, 10), PermutationSpace(5)),
+                population_size=4,
+            )
+
+    def test_optimizer_runs_with_one_position_permutation(self) -> None:
+        space = TupleSpace(IntegerSpace(0, 10), PermutationSpace(1))
+        objective = LevelBesideOrderObjective()
+        study = Study(
+            problem=Problem(space=space, objective=objective),
+            run_method=DifferentialEvolutionOptimizer(
+                space=space,
+                population_size=4,
+                random_state=0,
+            ),
+            evaluator=SequentialEvaluator[
+                Sequence[SpaceBoundaryValue],
+                tuple[SpaceCandidateValue, ...],
+            ](),
+        )
+
+        result, _ = study.optimize(max_evaluations=24)
+
+        assert result.best_observation is not None
+        assert len(objective.evaluated) == 24
+        assert all(candidate[1] == (0,) for candidate in objective.evaluated)
+
+    def test_csa_operator_rejects_permutation_positions(self) -> None:
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionVariation(space=PermutationSpace(5))
+
+        with pytest.raises(TypeError, match="PermutationSpace positions"):
+            _ = DifferentialEvolutionVariation(
+                space=ArraySpace(PermutationSpace(3), length=2),
             )
 
     def test_optimizer_buffers_initial_population_across_batches(self) -> None:
@@ -373,3 +508,119 @@ class DifferentialEvolutionOptimizerTests:
         assert tuple(proposal.candidate for proposal in proposals_a) == tuple(
             proposal.candidate for proposal in proposals_b
         )
+
+
+class DifferentialEvolutionLogScaleTests:
+    """Donor arithmetic on log-scaled leaves runs in log coordinates."""
+
+    def test_log_scaled_real_donor_adds_differences_in_log_coordinates(self) -> None:
+        space = ArraySpace(RealSpace(1e-6, 1.0, scale="log"), length=1)
+
+        donor = _single_leaf_donor(
+            space,
+            base=1e-3,
+            first=1e-2,
+            second=1e-4,
+            mutation_factor=0.5,
+        )
+
+        assert donor == pytest.approx(1e-2, rel=1e-12)
+
+    def test_log_scaled_integer_donor_adds_differences_in_log_coordinates(self) -> None:
+        space = ArraySpace(IntegerSpace(1, 1024, scale="log"), length=1)
+
+        donor = _single_leaf_donor(
+            space,
+            base=4,
+            first=64,
+            second=8,
+            mutation_factor=1.0,
+        )
+
+        assert donor == 32
+
+    @pytest.mark.parametrize("mutation_factor", [3.0, 1e300])
+    @pytest.mark.parametrize(
+        ("space", "low", "high"),
+        [
+            (ArraySpace(RealSpace(1e-6, 1.0, scale="log"), length=1), 1e-6, 1.0),
+            (ArraySpace(IntegerSpace(1, 1024, scale="log"), length=1), 1, 1024),
+        ],
+    )
+    def test_log_scaled_donor_outside_bounds_lands_on_the_bound(
+        self,
+        space: ArraySpace[NumericLeafT, NumericLeafT],
+        low: NumericLeafT,
+        high: NumericLeafT,
+        mutation_factor: float,
+    ) -> None:
+        upper_donor = _single_leaf_donor(
+            space,
+            base=high,
+            first=high,
+            second=low,
+            mutation_factor=mutation_factor,
+        )
+        lower_donor = _single_leaf_donor(
+            space,
+            base=low,
+            first=low,
+            second=high,
+            mutation_factor=mutation_factor,
+        )
+
+        assert upper_donor == pytest.approx(high, rel=1e-12)
+        assert lower_donor == pytest.approx(low, rel=1e-12)
+
+    def test_csa_operator_uses_log_coordinates_for_log_scaled_leaves(self) -> None:
+        space = ArraySpace(RealSpace(1e-6, 1.0, scale="log"), length=1)
+        operator = DifferentialEvolutionVariation(
+            space=space,
+            mutation_range=(0.5, 0.5),
+            recombination_probability=1.0,
+            n_cross=1,
+        )
+
+        child = operator.apply(
+            parents=((1e-1,), (1e-3,), (1e-2,), (1e-4,)),
+            random_state=np.random.RandomState(0),
+        )
+
+        assert child[0] == pytest.approx(1e-2, rel=1e-12)
+
+    def test_log_scaled_run_matches_linear_run_over_log_coordinates(self) -> None:
+        low, high = 1e-6, 1.0
+        log_space = ArraySpace(RealSpace(low, high, scale="log"), length=3)
+        coordinate_space = ArraySpace(RealSpace(log(low), log(high)), length=3)
+        log_objective = RecordingDecadeObjective(to_coordinate=True)
+        coordinate_objective = RecordingDecadeObjective(to_coordinate=False)
+
+        for space, objective in (
+            (log_space, log_objective),
+            (coordinate_space, coordinate_objective),
+        ):
+            study = Study(
+                problem=Problem(space=space, objective=objective),
+                run_method=DifferentialEvolutionOptimizer(
+                    space=space,
+                    population_size=8,
+                    random_state=5,
+                ),
+                evaluator=SequentialEvaluator[
+                    Sequence[float],
+                    tuple[float, ...],
+                ](),
+            )
+            _ = study.optimize(max_evaluations=160)
+
+        assert len(log_objective.candidates) == 160
+        assert len(coordinate_objective.candidates) == 160
+        for log_candidate, coordinate_candidate in zip(
+            log_objective.candidates,
+            coordinate_objective.candidates,
+            strict=True,
+        ):
+            assert log_candidate == pytest.approx(
+                tuple(exp(coordinate) for coordinate in coordinate_candidate),
+                rel=1e-9,
+            )

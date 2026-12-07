@@ -1,15 +1,24 @@
 """Tests for structured-space candidate serialization codecs."""
 
+import json
 from collections.abc import Mapping
 from typing import cast
 
 import numpy as np
 import pytest
 
-from variopt import CategoricalSpace, IntegerSpace, RecordSpace, TupleSpace
+from variopt import (
+    ArraySpace,
+    CategoricalSpace,
+    IntegerSpace,
+    RealSpace,
+    RecordSpace,
+    TupleSpace,
+)
 from variopt.json_types import JSONValue
 from variopt.spaces import RecordCandidate
 from variopt.spaces.serialization import (
+    records_in_declared_field_order,
     space_candidate_from_dict,
     space_candidate_to_dict,
 )
@@ -54,6 +63,55 @@ class SpaceCandidateSerializationTests:
         assert isinstance(restored, RecordCandidate)
         assert restored == candidate
         space.validate(restored)
+
+    def test_declared_field_order_restores_key_sorted_nested_records(self) -> None:
+        space = ArraySpace(
+            TupleSpace(
+                RecordSpace(width=IntegerSpace(1, 8), scale=RealSpace(0.0, 1.0)),
+                IntegerSpace(0, 5),
+            ),
+            2,
+        )
+        candidate = space.normalize(
+            [
+                ({"width": 3, "scale": 0.5}, 1),
+                ({"width": 8, "scale": 0.0}, 4),
+            ],
+        )
+        key_sorted_payload: JSONValue = json.loads(
+            json.dumps(space_candidate_to_dict(candidate), sort_keys=True),
+        )
+        decoded = space_candidate_from_dict(key_sorted_payload, record_candidates=True)
+        with pytest.raises(ValueError, match="record candidate keys"):
+            space.validate(cast(tuple[tuple[SpaceCandidateValue, ...], ...], decoded))
+
+        restored = records_in_declared_field_order(space, decoded)
+
+        assert restored == candidate
+        space.validate(cast(tuple[tuple[SpaceCandidateValue, ...], ...], restored))
+
+    @pytest.mark.parametrize(
+        ("payload", "error_type"),
+        [
+            ({"scale": 0.5}, ValueError),
+            ({"extra": 1, "scale": 0.5, "width": 3}, ValueError),
+            ({"scale": 1, "width": 3}, TypeError),
+            ({"scale": 0.5, "width": 3.0}, TypeError),
+            ([3, 0.5], TypeError),
+        ],
+    )
+    def test_declared_field_order_keeps_noncanonical_records_invalid(
+        self,
+        payload: JSONValue,
+        error_type: type[Exception],
+    ) -> None:
+        space = RecordSpace(width=IntegerSpace(1, 8), scale=RealSpace(0.0, 1.0))
+        decoded = space_candidate_from_dict(payload, record_candidates=True)
+
+        restored = records_in_declared_field_order(space, decoded)
+
+        with pytest.raises(error_type):
+            space.validate(cast(RecordCandidate, restored))
 
     def test_nested_record_payloads_normalize_through_tuples(self) -> None:
         item_space = RecordSpace(depth=IntegerSpace(0, 5))
