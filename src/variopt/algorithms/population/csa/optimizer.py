@@ -39,6 +39,7 @@ from ....sampling import CandidateSampler
 from ....spaces import LeafPath, SearchSpace
 from ....spaces.projections import compile_homogeneous_numeric_subspace
 from ....spaces.serialization import (
+    records_in_declared_field_order,
     space_candidate_from_dict,
     space_candidate_to_dict,
 )
@@ -584,9 +585,12 @@ class CSAOptimizer(
             )
             raise TypeError(msg)
 
-        candidate = space_candidate_from_dict(
-            data,
-            record_candidates=True,
+        candidate = records_in_declared_field_order(
+            self.space,
+            space_candidate_from_dict(
+                data,
+                record_candidates=True,
+            ),
         )
         self.space.validate(candidate)
         return cast(CandidateT, candidate)

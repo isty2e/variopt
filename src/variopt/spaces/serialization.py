@@ -2,11 +2,19 @@
 
 from collections.abc import Mapping
 from math import isfinite
-from typing import TypeGuard
+from typing import TypeGuard, TypeVar
 
 from ..json_types import JSONValue
+from .base import SearchSpace
+from .composites.adapters import CompositeChildSpace
+from .composites.array_space import ArraySpace
+from .composites.record_space import RecordSpace
 from .composites.records import RecordCandidate
+from .composites.tuple_space import TupleSpace
 from .types import SpaceCandidateValue
+
+BoundaryT = TypeVar("BoundaryT")
+CandidateT = TypeVar("CandidateT")
 
 _BYTES_MARKER = "__variopt_bytes__"
 _BYTEARRAY_MARKER = "__variopt_bytearray__"
@@ -409,3 +417,71 @@ def _space_candidate_from_json_value(
 
     msg = "expected a supported structured candidate payload"
     raise TypeError(msg)
+
+
+def records_in_declared_field_order(
+    space: SearchSpace[BoundaryT, CandidateT] | CompositeChildSpace,
+    candidate: SpaceCandidateValue,
+) -> SpaceCandidateValue:
+    """Return a decoded candidate with record fields in declared order.
+
+    Serialized mappings carry no order contract, so a serializer may reorder
+    the fields of a record payload. Only field order changes: a value whose
+    shape or field names do not match ``space`` is returned as decoded, for
+    ``space.validate`` to reject.
+
+    Parameters
+    ----------
+    space : SearchSpace[BoundaryT, CandidateT] | CompositeChildSpace
+        Space declaring the canonical field order of every record node.
+    candidate : SpaceCandidateValue
+        Candidate decoded with ``record_candidates=True``.
+
+    Returns
+    -------
+    SpaceCandidateValue
+        Candidate whose record entries follow the declared field order.
+    """
+    if isinstance(space, RecordSpace):
+        if type(candidate) is not RecordCandidate:
+            return candidate
+
+        decoded_fields = dict(candidate.entries)
+        declared_names = {name for name, _child_space in space.fields}
+        if (
+            len(candidate.entries) != len(space.fields)
+            or set(decoded_fields) != declared_names
+        ):
+            return candidate
+
+        return RecordCandidate(
+            entries=tuple(
+                (
+                    name,
+                    records_in_declared_field_order(child_space, decoded_fields[name]),
+                )
+                for name, child_space in space.fields
+            ),
+        )
+
+    if isinstance(space, TupleSpace):
+        if not isinstance(candidate, tuple) or len(candidate) != len(
+            space.child_spaces,
+        ):
+            return candidate
+
+        return tuple(
+            records_in_declared_field_order(child_space, value)
+            for child_space, value in zip(space.child_spaces, candidate, strict=True)
+        )
+
+    if isinstance(space, ArraySpace):
+        if not isinstance(candidate, tuple):
+            return candidate
+
+        return tuple(
+            records_in_declared_field_order(space.element_space, value)
+            for value in candidate
+        )
+
+    return candidate

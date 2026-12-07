@@ -18,6 +18,12 @@ format. Stability guarantees for the public surface are documented in the
   hard failure then surfaced as the original exception without a partial
   report, and a stale-async run failed with `ValueError` while building its
   report. Reports are unchanged when every attempt costs one evaluation.
+- `CSAOptimizer.state_from_dict()` no longer depends on the key order of
+  serialized `RecordSpace` candidates when it uses the built-in candidate
+  codec. A checkpoint written with reordered mapping keys, for example by
+  `json.dumps(..., sort_keys=True)`, previously failed to restore with
+  `ValueError` whenever a record's fields were not declared in that order.
+  Field names and leaf value types are validated as before.
 
 ## [0.3.0] - 2026-09-29
 
