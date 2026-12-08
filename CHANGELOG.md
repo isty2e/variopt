@@ -8,6 +8,16 @@ format. Stability guarantees for the public surface are documented in the
 
 ## [Unreleased]
 
+### Breaking
+
+- `DifferentialEvolutionOptimizer` now reuses parent validation while building a
+  generation. Custom spaces must leave the parents and their validity rules
+  unchanged during proposal construction and must not rely on repeated calls
+  to `validate`. Move such updates outside proposal construction. The space
+  interface does not signal changes to validity rules; retaining the old
+  behavior would require repeated checks for custom spaces. Built-in spaces
+  require no changes.
+
 ### Fixed
 
 - With `count_evaluation_cost=False`, hard-failure reports and stale-async

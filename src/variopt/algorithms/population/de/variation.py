@@ -144,6 +144,32 @@ def differential_evolution_variation(
     space.validate(differential_parent_a)
     space.validate(differential_parent_b)
 
+    return differential_evolution_variation_from_validated_parents(
+        space=space,
+        target_parent=target_parent,
+        base_parent=base_parent,
+        differential_parent_a=differential_parent_a,
+        differential_parent_b=differential_parent_b,
+        mutation_factor=mutation_factor,
+        recombination_probability=recombination_probability,
+        n_cross=n_cross,
+        random_state=random_state,
+    )
+
+
+def differential_evolution_variation_from_validated_parents(
+    *,
+    space: StructuredSearchSpace[BoundaryT, StructuredCandidateT],
+    target_parent: StructuredCandidateT,
+    base_parent: StructuredCandidateT,
+    differential_parent_a: StructuredCandidateT,
+    differential_parent_b: StructuredCandidateT,
+    mutation_factor: float,
+    recombination_probability: float,
+    n_cross: int,
+    random_state: np.random.RandomState,
+) -> StructuredCandidateT:
+    """Form a trial from four parents already validated against ``space``."""
     editable_paths = space.active_leaf_paths_for_validated_candidate(target_parent)
     if editable_paths != space.active_leaf_paths_for_validated_candidate(base_parent):
         msg = "differential evolution variation requires parents with matching active topology"

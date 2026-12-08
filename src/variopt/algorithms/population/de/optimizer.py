@@ -33,7 +33,7 @@ from .state import (
     DEPopulationMember,
 )
 from .variation import (
-    differential_evolution_variation,
+    differential_evolution_variation_from_validated_parents,
     require_numeric_structured_space,
 )
 
@@ -65,6 +65,13 @@ class DifferentialEvolutionOptimizer(
         Optional sampler for initial population generation.
     random_state : RandomSeed, optional
         Seed or random-state object used to initialize optimizer randomness.
+
+    Notes
+    -----
+    The optimizer reuses parent validation while building a generation.
+    Custom spaces must keep parent candidates and their validity rules
+    unchanged during proposal construction. Validation must not rely on
+    repeated calls for the same parent.
     """
 
     space: SearchSpace[BoundaryT, StructuredCandidateT]
@@ -260,6 +267,7 @@ class DifferentialEvolutionOptimizer(
         state: DEOptimizerState[StructuredCandidateT],
     ) -> DEOptimizerState[StructuredCandidateT]:
         random_state = state.random_state.materialize()
+        validated_parent_slots = [False] * len(state.population)
         queued_evaluations = tuple(
             DEPendingEvaluation(
                 proposal=Proposal(
@@ -267,6 +275,7 @@ class DifferentialEvolutionOptimizer(
                         population=state.population,
                         target_index=target_index,
                         random_state=random_state,
+                        validated_parent_slots=validated_parent_slots,
                     ),
                     proposal_id=f"de-{state.proposal_index + target_index}",
                 ),
@@ -287,6 +296,7 @@ class DifferentialEvolutionOptimizer(
         population: tuple[DEPopulationMember[StructuredCandidateT], ...],
         target_index: int,
         random_state: np.random.RandomState,
+        validated_parent_slots: list[bool],
     ) -> StructuredCandidateT:
         base_index, differential_index_a, differential_index_b = (
             self._select_differential_parent_indices(
@@ -296,7 +306,18 @@ class DifferentialEvolutionOptimizer(
             )
         )
         mutation_factor = self._sample_mutation_factor(random_state)
-        trial_candidate = differential_evolution_variation(
+
+        for parent_index in (
+            target_index,
+            base_index,
+            differential_index_a,
+            differential_index_b,
+        ):
+            if not validated_parent_slots[parent_index]:
+                self.structured_space.validate(population[parent_index].candidate)
+                validated_parent_slots[parent_index] = True
+
+        trial_candidate = differential_evolution_variation_from_validated_parents(
             space=self.structured_space,
             target_parent=population[target_index].candidate,
             base_parent=population[base_index].candidate,
