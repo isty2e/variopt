@@ -202,7 +202,7 @@ def open_stale_async_batch_session(
     ],
     state: RunMethodStateT,
     batch_size: int,
-    evaluation_budget: EvaluationBudget | None = None,
+    evaluation_budget: EvaluationBudget,
 ) -> tuple[StaleAsyncActiveBatchSession[CandidateT, StudyPayloadT], RunMethodStateT]:
     """Ask one batch and open its stale-async evaluator session.
 
@@ -221,8 +221,8 @@ def open_stale_async_batch_session(
         Current run-method state.
     batch_size : int
         Requested logical batch size.
-    evaluation_budget : EvaluationBudget | None, default=None
-        Optional hard evaluation-budget ledger consumed before submitting work.
+    evaluation_budget : EvaluationBudget
+        Run-owned ledger charged one unit per request before submission.
 
     Returns
     -------
@@ -235,6 +235,8 @@ def open_stale_async_batch_session(
         If ``run_method_ask`` returns no proposals.
     ValueError
         If ``batch_size`` is invalid or ``run_method_ask`` overproduces.
+    EvaluationBudgetExhausted
+        If the actual requests do not fit the remaining budget.
     """
     if batch_size <= 0:
         msg = "batch_size must be positive"
@@ -261,8 +263,7 @@ def open_stale_async_batch_session(
         proposals,
         proposal_evaluation_specs=proposal_evaluation_specs,
     )
-    if evaluation_budget is not None:
-        evaluation_budget.consume(len(requests))
+    evaluation_budget.consume(len(requests))
 
     return (
         StaleAsyncActiveBatchSession(
@@ -310,7 +311,7 @@ def _open_stale_async_batch_session_for_study(
     state: RunMethodStateT,
     *,
     batch_size: int,
-    evaluation_budget: EvaluationBudget | None = None,
+    evaluation_budget: EvaluationBudget,
 ) -> tuple[
     StaleAsyncActiveBatchSession[CandidateT, StudyPayloadT],
     RunMethodStateT,

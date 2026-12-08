@@ -355,6 +355,34 @@ class PendingAskUnsafeRollingStaleAsyncOptimizer(
 
 
 @final
+class CheckpointingBatchQueueOptimizer(FailureRecordingBatchQueueOptimizer):
+    """Consider a record block checkpointable only after all issued slots finish."""
+
+    def __init__(
+        self,
+        proposal_batches: list[tuple[Proposal[int], ...]],
+        *,
+        checkpoint_interval: int,
+    ) -> None:
+        super().__init__(proposal_batches=proposal_batches)
+        self._proposal_count = sum(len(batch) for batch in proposal_batches)
+        self._checkpoint_interval = checkpoint_interval
+
+    @override
+    def is_checkpoint_safe_state(
+        self,
+        state: FailureRecordingBatchQueueOptimizerState,
+    ) -> bool:
+        issued = self._proposal_count - sum(
+            len(batch) for batch in state.remaining_batches
+        )
+        completed = sum(len(batch) for batch in state.tell_history) + sum(
+            len(batch) for batch in state.failure_history
+        )
+        return issued == completed and completed % self._checkpoint_interval == 0
+
+
+@final
 class TellFailingStaleAsyncOptimizer(
     RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]],
 ):
@@ -445,6 +473,34 @@ class ScriptedNonBlockingAttemptBatchSession(
         if self._cancelled_handles is not None:
             self._cancelled_handles.append(self.handle)
         self._poll_results.clear()
+
+
+@final
+class CoalescingSessionAsyncEvaluator(SessionRecordingAsyncEvaluator):
+    """Complete each submitted attempt batch as a single group."""
+
+    @override
+    def open_attempt_session(
+        self,
+        problem: Problem[int, int],
+        requests: Sequence[EvaluationRequest[int]],
+    ) -> EvaluationBatchSession[StaleAsyncAttemptBatch]:
+        self.opened_batch_sizes += (len(requests),)
+        handle = EvaluationBatchHandle(
+            batch_id=f"coalesced-batch-{len(self.opened_batch_sizes)}",
+            request_count=len(requests),
+        )
+        group = CompletionGroup(
+            start_index=0,
+            outcomes=tuple(
+                make_observation_payload_attempt(problem=problem, request=request)
+                for request in requests
+            ),
+        )
+        return ScriptedNonBlockingAttemptBatchSession(
+            handle=handle,
+            poll_results=((group,),),
+        )
 
 
 @final
@@ -751,6 +807,7 @@ class StudyStaleAsyncTests:
         ("max_evaluations", "expected_batch_sizes", "expected_ids"),
         [
             (0, (), ()),
+            (1, (1,), ("p-1",)),
             (2, (2,), ("p-2", "p-1")),
             (3, (2, 1), ("p-2", "p-1", "spawn-p-2")),
         ],
@@ -793,6 +850,41 @@ class StudyStaleAsyncTests:
             tuple(record.proposal.proposal_id for record in report.records)
             == expected_ids
         )
+
+    def test_run_stale_async_caps_refill_after_multi_slot_completion(self) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=20),
+            objective=SquareObjective(),
+        )
+        optimizer = RollingStaleAsyncOptimizer(
+            proposals=(
+                Proposal(candidate=4, proposal_id="p-1"),
+                Proposal(candidate=2, proposal_id="p-2"),
+            ),
+        )
+        evaluator = CoalescingSessionAsyncEvaluator()
+        study: StaleAsyncScalarStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, final_state = study.run(
+            max_evaluations=3,
+            batch_size=2,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
+        )
+
+        assert evaluator.opened_batch_sizes == (2, 1)
+        assert final_state.ask_history == (2, 1)
+        assert tuple(len(batch) for batch in final_state.tell_history) == (2, 1)
+        assert tuple(record.proposal.proposal_id for record in report.records) == (
+            "p-1",
+            "p-2",
+            "spawn-p-1",
+        )
+        assert report.evaluation_count == 3
 
     def test_run_stale_async_charges_actual_submissions_including_failed_attempts(
         self,
@@ -926,6 +1018,56 @@ class StudyStaleAsyncTests:
             "p-2",
         )
         assert final_state.tell_history == ((report.records[0],),)
+
+    @pytest.mark.parametrize(
+        ("checkpoint_interval", "expected_ids"),
+        [(1, ("p-2", "p-1", "p-3")), (4, ())],
+        ids=["reaches-checkpoint", "drains-and-rolls-back"],
+    )
+    def test_run_stale_async_checkpoint_respects_slot_budget(
+        self,
+        checkpoint_interval: int,
+        expected_ids: tuple[str, ...],
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        first, second, third, surplus = (
+            Proposal(candidate=index, proposal_id=f"p-{index}") for index in range(1, 5)
+        )
+        optimizer = CheckpointingBatchQueueOptimizer(
+            proposal_batches=[(first, second), (third,), (surplus,)],
+            checkpoint_interval=checkpoint_interval,
+        )
+        evaluator = CancellationRecordingSessionAsyncEvaluator()
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, final_state = study.run(
+            max_evaluations=3,
+            batch_size=2,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
+            stop_at_checkpoint_boundary=True,
+        )
+
+        assert evaluator.opened_batch_sizes == (2, 1)
+        assert evaluator.pending_attempt_batch_ids == ()
+        assert optimizer.is_checkpoint_safe_state(final_state)
+        assert (
+            tuple(record.proposal.proposal_id for record in report.records)
+            == expected_ids
+        )
+        assert report.evaluation_count == len(expected_ids)
+        if expected_ids:
+            assert final_state.remaining_batches == ((surplus,),)
+        else:
+            assert final_state == optimizer.create_initial_state()
+            assert evaluator.cancelled_batch_ids == ()
 
     def test_run_stale_async_keeps_refilling_without_unsafe_checkpoint_segment(
         self,

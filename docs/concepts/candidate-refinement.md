@@ -60,11 +60,11 @@ problem's semantic evaluation rule.
 Refinement metadata does not count evaluations by itself. Logical evaluation cost
 is carried by successful and failed attempt slots.
 
-By default, `Study.optimize(...)` charges the reported `evaluation_count` instead
-of only counting returned attempt slots. This matters when a local-search kernel
-evaluates several inner candidates before returning one refined result. Set
-`count_evaluation_cost=False` only when you deliberately want outer-attempt-slot
-counting.
+By default, `Study.optimize(...)` budgets the reported logical
+`evaluation_count`. A local-search kernel can evaluate several inner candidates
+before returning one refined result. To budget outer attempt slots instead, set
+`count_evaluation_cost=False`. See [Study and Execution Models](study-and-execution-models.md)
+for how stale-async runs count slots.
 
 Terminal surfaces preserve provenance as success-aligned metadata:
 

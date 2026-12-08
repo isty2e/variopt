@@ -52,6 +52,9 @@ See [Evaluator-Owned Local Search](evaluator-owned-local-search.md).
   - a separate study-level contract for rolling refill and stale assimilation
   - currently aimed at custom run methods; the built-in population optimizers
     only advertise `sequential`, `sync_batch`, and `exact_async`
+  - with `count_evaluation_cost=False`, `max_evaluations` limits submitted
+    attempt slots, including requests still in flight. Reports still show the
+    logical evaluation cost of the attempts they contain.
 
 So the practical default today is:
 
