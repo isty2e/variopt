@@ -42,7 +42,7 @@ from ..operators.structured import (
     StructuredPathMutationOperator,
     is_covariance_guided_structured_mutation_operator,
     is_structured_path_mutation_operator,
-    is_validated_parent_variation_operator,
+    supports_validated_parent_application,
 )
 from ..profile import CSAResolvedProfile
 from ..selection.policy import prepare_seed_batch, select_partner_indices
@@ -111,7 +111,7 @@ def emit_structured_mutation_candidate(
         Proposal-adaptation state used for path weighting and covariance
         guidance.
     seed_candidate : SpaceCandidateValue
-        Canonical structured seed candidate taken from the active bank.
+        Seed from the active bank, already validated in the operator's space.
     mutation_family_index : int
         Mutation-family index used for attribution keys.
     random_state : np.random.RandomState
@@ -220,22 +220,34 @@ def emit_structured_mutation_candidate(
 def apply_variation_operator_from_validated_parents(
     *,
     operator: VariationOperator[CandidateT],
+    validated_parent_space: SearchSpace[BoundaryT, CandidateT],
     parents: tuple[CandidateT, ...],
     random_state: np.random.RandomState,
 ) -> CandidateT:
-    """Apply one operator to parents already validated by CSA bank state."""
-    if not is_validated_parent_variation_operator(operator):
-        return operator.apply(parents, random_state)
+    """Apply an operator, reusing parent validation only in the same space.
 
-    # Built-in structured operators are reached here only from CSA bank entries,
-    # which are validated on admission and checkpoint restore. Revalidating the
-    # recursive candidate shape here would duplicate the boundary invariant this
-    # fast path exists to avoid.
-    parent_values = cast(tuple[SpaceCandidateValue, ...], parents)
-    return cast(
-        CandidateT,
-        operator.apply_from_validated_parents(parent_values, random_state),
-    )
+    Parameters
+    ----------
+    operator : VariationOperator[CandidateT]
+        Operator supplying the child candidate.
+    validated_parent_space : SearchSpace[BoundaryT, CandidateT]
+        Space that validated the parents at bank admission or restore.
+    parents : tuple[CandidateT, ...]
+        Bank candidates in the order expected by the operator.
+    random_state : np.random.RandomState
+        Random state used by the operator.
+
+    Returns
+    -------
+    CandidateT
+        Child for the caller to validate in the optimizer's space.
+    """
+    if supports_validated_parent_application(
+        operator,
+        validated_parent_space=validated_parent_space,
+    ):
+        return operator.apply_from_validated_parents(parents, random_state)
+    return operator.apply(parents, random_state)
 
 
 def plan_next_ask(engine_state: CSAEngineState[CandidateT]) -> CSAAskPlan:
@@ -417,6 +429,7 @@ def materialize_generation(
                 )
                 candidate = apply_variation_operator_from_validated_parents(
                     operator=spec.operator,
+                    validated_parent_space=space,
                     parents=parents,
                     random_state=random_state,
                 )
@@ -478,6 +491,7 @@ def materialize_generation(
                     )
                     candidate = apply_variation_operator_from_validated_parents(
                         operator=spec.operator,
+                        validated_parent_space=space,
                         parents=parents,
                         random_state=random_state,
                     )
@@ -516,6 +530,10 @@ def materialize_generation(
                     seed_candidate,
                     operation="CSA structured mutation emission",
                 )
+                operator_space = mutation_operator.structured_candidate_space
+                distinct_spaces = operator_space is not space
+                if distinct_spaces:
+                    operator_space.validate(seed_candidate_value)
                 structured_generated_candidate = emit_structured_mutation_candidate(
                     operator=mutation_operator,
                     proposal_state=engine_state.proposal_state,
@@ -524,6 +542,9 @@ def materialize_generation(
                     random_state=random_state,
                 )
                 candidate = cast(CandidateT, structured_generated_candidate.candidate)
+                if distinct_spaces:
+                    operator_space.validate(structured_generated_candidate.candidate)
+                    space.validate(candidate)
                 generated_candidate = GeneratedCandidate(
                     candidate=candidate,
                     planned_attribution=structured_generated_candidate.planned_attribution,
@@ -531,6 +552,7 @@ def materialize_generation(
             else:
                 candidate = apply_variation_operator_from_validated_parents(
                     operator=mutation_operator,
+                    validated_parent_space=space,
                     parents=(seed_candidate,),
                     random_state=random_state,
                 )

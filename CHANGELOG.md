@@ -20,6 +20,10 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- When a built-in structured operator uses a different search space, CSA now
+  checks parents against that space before applying the operator. Adaptive
+  mutation also rejects children outside the optimizer's space before issuing
+  them as proposals.
 - With `count_evaluation_cost=False`, hard-failure reports and stale-async
   reports now carry the logical evaluation cost reported by attempts, as
   completed synchronous runs already did, instead of the completed attempt-slot

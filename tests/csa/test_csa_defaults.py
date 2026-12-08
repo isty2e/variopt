@@ -379,6 +379,7 @@ class CSADefaultComponentTests:
         adaptive_children = tuple(
             apply_variation_operator_from_validated_parents(
                 operator=family[index].operator,
+                validated_parent_space=space,
                 parents=(candidate,),
                 random_state=adaptive_random_state,
             )
@@ -387,6 +388,7 @@ class CSADefaultComponentTests:
         fixed_children = tuple(
             apply_variation_operator_from_validated_parents(
                 operator=family[index].operator,
+                validated_parent_space=space,
                 parents=(candidate,),
                 random_state=fixed_random_state,
             )

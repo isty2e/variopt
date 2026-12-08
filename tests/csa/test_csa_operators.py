@@ -1,7 +1,7 @@
 """Tests for built-in CSA variation operators."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, TypeVar
 
 import numpy as np
@@ -339,19 +339,49 @@ class OperatorTests:
 
         assert fast_child == public_child
 
-    def test_csa_validated_parent_dispatch_matches_apply(self) -> None:
-        space = ArraySpace(IntegerSpace(0, 9), length=4)
+    @pytest.mark.parametrize("shared_space", [False, True])
+    def test_csa_validated_parent_dispatch_matches_apply(
+        self,
+        shared_space: bool,
+    ) -> None:
+        @dataclass(frozen=True)
+        class RecordingArraySpace(ArraySpace[int, int]):
+            validated: list[tuple[int, ...]] = field(
+                default_factory=list,
+                init=False,
+                compare=False,
+            )
+
+            @override
+            def validate(self, candidate: tuple[int, ...]) -> None:
+                self.validated.append(candidate)
+                super().validate(candidate)
+
+        space = RecordingArraySpace(IntegerSpace(0, 9), length=4)
+        parent_space = (
+            space if shared_space else RecordingArraySpace(IntegerSpace(0, 9), length=4)
+        )
         operator = UniformCrossover(space=space, max_exchange_fraction=1.0)
         parents = ((1, 2, 3, 4), (5, 6, 7, 8))
+        for parent in parents:
+            parent_space.validate(parent)
 
-        public_child = operator.apply(parents=parents, random_state=rng(5))
+        public_rng = rng(5)
+        public_child = operator.apply(parents=parents, random_state=public_rng)
+        space.validated.clear()
+
+        dispatch_rng = rng(5)
         dispatched_child = apply_variation_operator_from_validated_parents(
             operator=operator,
+            validated_parent_space=parent_space,
             parents=parents,
-            random_state=rng(5),
+            random_state=dispatch_rng,
         )
 
+        assert space == parent_space
         assert dispatched_child == public_child
+        assert repr(dispatch_rng.get_state()) == repr(public_rng.get_state())
+        assert space.validated == ([] if shared_space else [*parents, public_child])
 
     def test_csa_validated_parent_dispatch_preserves_subclass_apply_override(
         self,
@@ -373,6 +403,7 @@ class OperatorTests:
 
         dispatched_child = apply_variation_operator_from_validated_parents(
             operator=operator,
+            validated_parent_space=space,
             parents=parents,
             random_state=rng(0),
         )
