@@ -638,6 +638,30 @@ class CSAConfigurationProjectionTests:
             component_versions == {1} for component_versions in versions.values()
         )
 
+    @pytest.mark.parametrize(
+        ("enabled", "strength", "expected_version"),
+        [(False, 1.0, 1), (True, 0.0, 1), (True, 1.0, 2)],
+    )
+    def test_covariance_sampling_versions_only_the_enabled_policy(
+        self,
+        enabled: bool,
+        strength: float,
+        expected_version: int,
+    ) -> None:
+        optimizer = integer_optimizer(
+            profile=CSAProfile(
+                proposal_policy=CSAProposalPolicy(
+                    enabled=enabled,
+                    numeric_covariance_strength=strength,
+                ),
+            ),
+        )
+        manifest = optimizer.configuration_manifest()
+
+        versions = builtin_component_versions(manifest.to_dict())
+
+        assert versions["variopt.csa.proposal-policy"] == {expected_version}
+
     def test_projects_local_route_adaptation_and_nested_score_models(self) -> None:
         space = IntegerSpace(-10, 10)
         regular_operator = MixtureVariation(

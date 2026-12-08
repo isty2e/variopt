@@ -1,7 +1,7 @@
 """Private covariance-aware helpers for CSA proposal adaptation."""
 
 from collections.abc import Sequence
-from typing import Protocol, TypeVar, cast
+from typing import TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -20,29 +20,6 @@ BoundaryT = TypeVar("BoundaryT")
 StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue)
 FloatVector = npt.NDArray[np.float64]
 FloatMatrix = npt.NDArray[np.float64]
-
-
-class _FloatMatrixEigh(Protocol):
-    """Typed callable view of ``numpy.linalg.eigh`` for float matrices."""
-
-    def __call__(self, matrix: FloatMatrix) -> tuple[FloatVector, FloatMatrix]:
-        """Return eigenvalues and eigenvectors for ``matrix``."""
-        ...
-
-
-def _eigh_float_matrix(matrix: FloatMatrix) -> tuple[FloatVector, FloatMatrix]:
-    """Return eigenvalues and eigenvectors for one float covariance matrix."""
-    eigh_float_matrix = cast(_FloatMatrixEigh, np.linalg.eigh)
-    raw_eigenvalues, raw_eigenvectors = eigh_float_matrix(matrix)
-    return (
-        np.asarray(raw_eigenvalues, dtype=np.float64),
-        np.asarray(raw_eigenvectors, dtype=np.float64),
-    )
-
-
-def _transpose_float_matrix(matrix: FloatMatrix) -> FloatMatrix:
-    """Return the transpose of one float matrix."""
-    return cast(FloatMatrix, matrix.T)
 
 
 def build_numeric_subspace_attribution(
@@ -211,81 +188,53 @@ def sample_covariance_delta(
     -------
     tuple[float, ...]
         Sampled coordinate delta in descriptor order.
+
+    Raises
+    ------
+    ValueError
+        If the effective moments are non-finite or covariance stabilization
+        exceeds the float64 range.
+    numpy.linalg.LinAlgError
+        If the covariance eigendecomposition does not converge.
     """
-    covariance_mean = np.asarray(
+    covariance_mean: FloatVector = np.asarray(
         covariance_stat.effective_mean(
             current_update_index=proposal_state.update_index,
             adaptation_decay=proposal_state.policy.adaptation_decay,
         ),
         dtype=np.float64,
     )
-    covariance_matrix = np.asarray(
+    covariance_matrix: FloatMatrix = np.asarray(
         covariance_stat.effective_covariance(
             current_update_index=proposal_state.update_index,
             adaptation_decay=proposal_state.policy.adaptation_decay,
         ),
         dtype=np.float64,
     )
-    stabilized_covariance = stabilize_covariance_matrix(
-        covariance_matrix,
-        ridge=proposal_state.policy.numeric_covariance_ridge,
-    )
-    sampled_delta: FloatVector = np.asarray(
-        random_state.multivariate_normal(
-            covariance_mean,
-            stabilized_covariance,
-        ),
-        dtype=np.float64,
-    )
-    dimension = int(sampled_delta.size)
-    return tuple(
-        float(cast(np.float64, sampled_delta[index])) for index in range(dimension)
-    )
+    if not (
+        np.isfinite(covariance_mean).all() and np.isfinite(covariance_matrix).all()
+    ):
+        msg = "proposal covariance mean and covariance must be finite"
+        raise ValueError(msg)
 
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            symmetric_covariance = 0.5 * (covariance_matrix + covariance_matrix.T)
+            eigenvalues, eigenvectors = np.linalg.eigh(symmetric_covariance)
+            if not np.isfinite(eigenvalues).all():
+                msg = "proposal covariance spectrum must be finite"
+                raise ValueError(msg)
+            stabilized_eigenvalues = (
+                np.maximum(eigenvalues, 0.0)
+                + proposal_state.policy.numeric_covariance_ridge
+            )
+    except FloatingPointError as error:
+        msg = "proposal covariance arithmetic exceeds the float64 range"
+        raise ValueError(msg) from error
 
-def stabilize_covariance_matrix(
-    covariance_matrix: FloatMatrix,
-    *,
-    ridge: float,
-) -> FloatMatrix:
-    """Return one symmetric positive-semidefinite covariance matrix.
-
-    Parameters
-    ----------
-    covariance_matrix : FloatMatrix
-        Raw covariance estimate.
-    ridge : float
-        Non-negative ridge added to each stabilized eigenvalue.
-
-    Returns
-    -------
-    FloatMatrix
-        Symmetric stabilized covariance matrix suitable for sampling.
-    """
-    covariance_transpose = _transpose_float_matrix(covariance_matrix)
-    symmetric_covariance: FloatMatrix = np.asarray(
-        0.5 * (covariance_matrix + covariance_transpose),
-        dtype=np.float64,
+    # Apply the spectral factor without reconstructing and refactoring the covariance.
+    noise = random_state.standard_normal(size=covariance_stat.dimension)
+    sampled_delta = covariance_mean + eigenvectors @ (
+        np.sqrt(stabilized_eigenvalues) * noise
     )
-    eigenvalues, eigenvectors = _eigh_float_matrix(symmetric_covariance)
-    stabilized_eigenvalues: FloatVector = np.asarray(
-        np.maximum(eigenvalues, 0.0) + ridge,
-        dtype=np.float64,
-    )
-    dimension = int(stabilized_eigenvalues.size)
-    stabilized_diagonal: FloatMatrix = np.zeros(
-        (dimension, dimension), dtype=np.float64
-    )
-    np.fill_diagonal(stabilized_diagonal, stabilized_eigenvalues)
-    eigenvector_transpose = _transpose_float_matrix(eigenvectors)
-    stabilized_covariance: FloatMatrix = np.asarray(
-        eigenvectors @ stabilized_diagonal @ eigenvector_transpose,
-        dtype=np.float64,
-    )
-    stabilized_covariance_transpose = _transpose_float_matrix(
-        stabilized_covariance,
-    )
-    return np.asarray(
-        0.5 * (stabilized_covariance + stabilized_covariance_transpose),
-        dtype=np.float64,
-    )
+    return tuple(float(value) for value in sampled_delta)
