@@ -196,6 +196,30 @@ def test_generation_rejects_parent_outside_operator_space(
     assert optimizer.state_to_dict(state) == snapshot
 
 
+@pytest.mark.parametrize("adaptation", [False, True])
+def test_generation_rejects_mismatched_operator_array_length(adaptation: bool) -> None:
+    leaf = RealSpace(-1.0, 1.0)
+    space = ArraySpace(leaf, length=2)
+    longer_space = ArraySpace(leaf, length=3)
+    optimizer, state = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=BoundedMutation(space=longer_space)),
+            ),
+        ),
+        policy=CSAProposalPolicy(enabled=adaptation),
+        offset=0.0,
+        seed=5,
+    )
+    snapshot = optimizer.state_to_dict(state)
+
+    with pytest.raises(ValueError, match="array candidate length does not match"):
+        _ = optimizer.ask(state, batch_size=1)
+
+    assert optimizer.state_to_dict(state) == snapshot
+
+
 def test_adaptive_mutation_checks_seed_before_validated_traversal() -> None:
     space = ArraySpace(RealSpace(-10.0, 10.0), length=2)
     narrower = RecordingArraySpace(RealSpace(-1.0, 1.0), length=2)
