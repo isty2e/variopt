@@ -212,9 +212,9 @@ def ledger_evaluation_count(
 ) -> int | None:
     """Return the evaluation count charged to the hard ledger, if one exists.
 
-    An attempt-slot budget keeps no evaluation ledger. ``None`` then leaves a
-    hard-failure report on the run history's reported evaluation cost, which
-    exceeds the completed slot count whenever an attempt reports inner work.
+    Pass ``None`` when the budget measures attempt slots rather than logical
+    evaluation cost. Hard-failure reports then use the logical cost recorded
+    in the run history, which may exceed the slot count.
     """
     if evaluation_budget is None:
         return None

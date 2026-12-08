@@ -47,7 +47,7 @@ BoundaryT = TypeVar("BoundaryT")
 _STALE_ASYNC_IDLE_SLEEP_SECONDS = 0.001
 
 
-class _StudyStaleAsyncOwner(
+class StudyStaleAsyncOwner(
     Protocol[
         BoundaryT,
         CandidateT,
@@ -278,7 +278,7 @@ def open_stale_async_batch_session(
 
 
 def _validate_stale_async_run_request(
-    study: _StudyStaleAsyncOwner[
+    study: StudyStaleAsyncOwner[
         BoundaryT,
         CandidateT,
         RunMethodStateT,
@@ -300,7 +300,7 @@ def _validate_stale_async_run_request(
 
 
 def _open_stale_async_batch_session_for_study(
-    study: _StudyStaleAsyncOwner[
+    study: StudyStaleAsyncOwner[
         BoundaryT,
         CandidateT,
         RunMethodStateT,
@@ -337,7 +337,7 @@ def _open_stale_async_batch_session_for_study(
 
 
 def run_stale_async(
-    study: _StudyStaleAsyncOwner[
+    study: StudyStaleAsyncOwner[
         BoundaryT,
         CandidateT,
         RunMethodStateT,
@@ -355,15 +355,15 @@ def run_stale_async(
 
     Parameters
     ----------
-    study : _StudyStaleAsyncOwner[BoundaryT, CandidateT, RunMethodStateT, StudyPayloadT, StudyRecordT]
+    study : StudyStaleAsyncOwner[BoundaryT, CandidateT, RunMethodStateT, StudyPayloadT, StudyRecordT]
         Study-like owner providing problem, run method, evaluator, and kernel.
     max_evaluations : int
         Evaluation budget for the run.
     batch_size : int
         Maximum number of requests per active stale batch.
     count_evaluation_cost : bool
-        Whether to decrement the budget by evaluator-reported evaluation cost
-        instead of completed record count.
+        Whether to count reported logical evaluation cost instead of submitted
+        attempt slots.
     initial_state : RunMethodStateT | None
         Optional initial run-method state.
     stop_at_checkpoint_boundary : bool, default=False
@@ -382,10 +382,7 @@ def run_stale_async(
     _validate_stale_async_run_request(study, batch_size=batch_size)
 
     run_history = StudyRunHistory[CandidateT, RunMethodStateT, StudyRecordT]()
-    evaluation_budget = (
-        EvaluationBudget(max_evaluations) if count_evaluation_cost else None
-    )
-    record_budget_remaining = max_evaluations
+    budget = EvaluationBudget(max_evaluations)
     state = (
         study.run_method.create_initial_state()
         if initial_state is None
@@ -399,30 +396,18 @@ def run_stale_async(
 
     try:
         while active_sessions or (
-            (
-                record_budget_remaining
-                if evaluation_budget is None
-                else evaluation_budget.remaining
-            )
-            > 0
-            and not study.run_method.is_exhausted(state)
+            budget.remaining > 0 and not study.run_method.is_exhausted(state)
         ):
-            remaining = (
-                record_budget_remaining
-                if evaluation_budget is None
-                else evaluation_budget.remaining
-            )
             if (
                 len(active_sessions) == 0
-                and remaining > 0
+                and budget.remaining > 0
                 and not study.run_method.is_exhausted(state)
             ):
-                current_batch_size = min(batch_size, remaining)
                 active_session, state = _open_stale_async_batch_session_for_study(
                     study,
                     state,
-                    batch_size=current_batch_size,
-                    evaluation_budget=evaluation_budget,
+                    batch_size=min(batch_size, budget.remaining),
+                    evaluation_budget=budget,
                 )
                 if (
                     stop_at_checkpoint_boundary
@@ -446,14 +431,13 @@ def run_stale_async(
                         candidate_equal=study.problem.space.candidates_equal,
                     )
                     group_evaluation_count = completed_group.evaluation_count
-                    if evaluation_budget is not None:
+                    if count_evaluation_cost:
+                        # Submission already charged one unit per request.
                         unmetered_evaluation_count = (
                             group_evaluation_count - completed_group.attempt_count
                         )
                         if unmetered_evaluation_count > 0:
-                            evaluation_budget.consume(unmetered_evaluation_count)
-                    else:
-                        record_budget_remaining -= completed_group.attempt_count
+                            budget.consume(unmetered_evaluation_count)
                     step = StudyAssimilatedStep[
                         CandidateT,
                         StudyRecordT,
@@ -487,22 +471,18 @@ def run_stale_async(
                     elif stop_at_checkpoint_boundary:
                         unsafe_since_safe_snapshot = True
 
-                    remaining = (
-                        record_budget_remaining
-                        if evaluation_budget is None
-                        else evaluation_budget.remaining
-                    )
-                    if remaining > 0 and not study.run_method.is_exhausted(state):
-                        refill_batch_size = min(
-                            feedback_group.attempt_count,
-                            remaining,
-                        )
+                    if budget.remaining > 0 and not study.run_method.is_exhausted(
+                        state
+                    ):
                         refill_session, state = (
                             _open_stale_async_batch_session_for_study(
                                 study,
                                 state,
-                                batch_size=refill_batch_size,
-                                evaluation_budget=evaluation_budget,
+                                batch_size=min(
+                                    feedback_group.attempt_count,
+                                    budget.remaining,
+                                ),
+                                evaluation_budget=budget,
                             )
                         )
                         if (
@@ -539,7 +519,7 @@ def run_stale_async(
             candidate_equal=study.problem.space.candidates_equal,
             evaluation_count=ledger_evaluation_count(
                 max_evaluations=max_evaluations,
-                evaluation_budget=evaluation_budget,
+                evaluation_budget=budget if count_evaluation_cost else None,
             ),
         )
     except BaseException:

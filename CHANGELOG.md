@@ -20,6 +20,9 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- Stale-async runs with `count_evaluation_cost=False` count attempt slots at
+  submission. Refills no longer exceed `max_evaluations` while earlier
+  requests are still running. Reports continue to show logical evaluation cost.
 - CSA samples covariance-guided mutations directly from the stabilized
   eigendecomposition, avoiding spurious positive-semidefiniteness warnings on
   ill-conditioned covariance matrices. Each sample uses the same stabilized
