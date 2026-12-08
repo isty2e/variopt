@@ -476,8 +476,12 @@ class ScriptedNonBlockingAttemptBatchSession(
 
 
 @final
-class CoalescingSessionAsyncEvaluator(SessionRecordingAsyncEvaluator):
-    """Complete each submitted attempt batch as a single group."""
+class SinglePollSessionAsyncEvaluator(SessionRecordingAsyncEvaluator):
+    """Return all completions for one batch in a single poll."""
+
+    def __init__(self, *, completion_group_size: int) -> None:
+        super().__init__()
+        self._completion_group_size = completion_group_size
 
     @override
     def open_attempt_session(
@@ -487,19 +491,23 @@ class CoalescingSessionAsyncEvaluator(SessionRecordingAsyncEvaluator):
     ) -> EvaluationBatchSession[StaleAsyncAttemptBatch]:
         self.opened_batch_sizes += (len(requests),)
         handle = EvaluationBatchHandle(
-            batch_id=f"coalesced-batch-{len(self.opened_batch_sizes)}",
+            batch_id=f"single-poll-batch-{len(self.opened_batch_sizes)}",
             request_count=len(requests),
         )
-        group = CompletionGroup(
-            start_index=0,
-            outcomes=tuple(
-                make_observation_payload_attempt(problem=problem, request=request)
-                for request in requests
-            ),
+        attempts = tuple(
+            make_observation_payload_attempt(problem=problem, request=request)
+            for request in requests
+        )
+        groups = tuple(
+            CompletionGroup(
+                start_index=start,
+                outcomes=attempts[start : start + self._completion_group_size],
+            )
+            for start in range(0, len(attempts), self._completion_group_size)
         )
         return ScriptedNonBlockingAttemptBatchSession(
             handle=handle,
-            poll_results=((group,),),
+            poll_results=(groups,),
         )
 
 
@@ -851,7 +859,15 @@ class StudyStaleAsyncTests:
             == expected_ids
         )
 
-    def test_run_stale_async_caps_refill_after_multi_slot_completion(self) -> None:
+    @pytest.mark.parametrize(
+        ("completion_group_size", "expected_tell_sizes"),
+        [(1, (1, 1, 1)), (2, (2, 1))],
+    )
+    def test_run_stale_async_caps_refills_after_a_poll(
+        self,
+        completion_group_size: int,
+        expected_tell_sizes: tuple[int, ...],
+    ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=20),
             objective=SquareObjective(),
@@ -862,7 +878,9 @@ class StudyStaleAsyncTests:
                 Proposal(candidate=2, proposal_id="p-2"),
             ),
         )
-        evaluator = CoalescingSessionAsyncEvaluator()
+        evaluator = SinglePollSessionAsyncEvaluator(
+            completion_group_size=completion_group_size,
+        )
         study: StaleAsyncScalarStudy = Study(
             problem=problem,
             run_method=optimizer,
@@ -878,7 +896,10 @@ class StudyStaleAsyncTests:
 
         assert evaluator.opened_batch_sizes == (2, 1)
         assert final_state.ask_history == (2, 1)
-        assert tuple(len(batch) for batch in final_state.tell_history) == (2, 1)
+        assert (
+            tuple(len(batch) for batch in final_state.tell_history)
+            == expected_tell_sizes
+        )
         assert tuple(record.proposal.proposal_id for record in report.records) == (
             "p-1",
             "p-2",
@@ -1238,7 +1259,7 @@ class StudyStaleAsyncTests:
 
         assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
 
-    def test_run_stale_async_attempt_slot_budget_reports_evaluation_cost(
+    def test_run_stale_async_refills_by_slots_and_reports_logical_cost(
         self,
     ) -> None:
         problem = Problem(
@@ -1246,7 +1267,10 @@ class StudyStaleAsyncTests:
             objective=SquareObjective(),
         )
         optimizer = RollingStaleAsyncOptimizer(
-            proposals=(Proposal(candidate=4, proposal_id="p-1"),),
+            proposals=(
+                Proposal(candidate=4, proposal_id="p-1"),
+                Proposal(candidate=2, proposal_id="p-2"),
+            ),
         )
         evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
         study: StaleAsyncScalarStudy = Study(
@@ -1255,20 +1279,30 @@ class StudyStaleAsyncTests:
             evaluator=evaluator,
         )
 
-        report, _ = study.run(
-            max_evaluations=1,
+        report, final_state = study.run(
+            max_evaluations=2,
             batch_size=1,
             execution_model=STALE_ASYNC_EXECUTION_MODEL,
             count_evaluation_cost=False,
         )
 
+        assert final_state.ask_history == (1, 1)
+        assert tuple(
+            proposal.proposal_id for proposal in final_state.queued_proposals
+        ) == (
+            "spawn-p-1",
+            "spawn-p-2",
+        )
         assert tuple(record.proposal.proposal_id for record in report.records) == (
             "p-1",
+            "p-2",
         )
-        assert report.evaluation_count == 7
+        assert report.evaluation_count == 14
 
+    @pytest.mark.parametrize("evaluation_count", [1, 7])
     def test_run_stale_async_attempt_slot_budget_failure_reports_evaluation_cost(
         self,
+        evaluation_count: int,
     ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=10),
@@ -1280,7 +1314,9 @@ class StudyStaleAsyncTests:
                 Proposal(candidate=3, proposal_id="p-2"),
             ),
         )
-        evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
+        evaluator = BudgetExhaustingAttemptAsyncEvaluator(
+            evaluation_count=evaluation_count,
+        )
         study: StaleAsyncScalarStudy = Study(
             problem=problem,
             run_method=optimizer,
@@ -1304,8 +1340,43 @@ class StudyStaleAsyncTests:
         assert tuple(
             record.proposal.proposal_id for record in exception.partial_report.records
         ) == ("p-2",)
-        assert exception.partial_report.evaluation_count == 7
+        assert exception.partial_report.evaluation_count == evaluation_count
         assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
+
+    def test_run_stale_async_cancels_pending_session_after_empty_refill(self) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = FailureRecordingBatchQueueOptimizer(
+            proposal_batches=[
+                (
+                    Proposal(candidate=2, proposal_id="p-1"),
+                    Proposal(candidate=3, proposal_id="p-2"),
+                ),
+                (),
+            ],
+        )
+        evaluator = CancellationRecordingSessionAsyncEvaluator()
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        with pytest.raises(
+            RunExecutionFailed, match="run_method returned no proposals"
+        ) as error:
+            _ = study.run(
+                max_evaluations=3,
+                batch_size=2,
+                execution_model=STALE_ASYNC_EXECUTION_MODEL,
+                count_evaluation_cost=False,
+            )
+
+        assert evaluator.opened_batch_sizes == (2,)
+        assert evaluator.cancelled_batch_ids == ("attempt-batch-0",)
+        assert error.value.partial_report.evaluation_count == 1
 
     def test_run_stale_async_materializes_payload_groups_before_feedback(self) -> None:
         problem = Problem(
