@@ -7,7 +7,7 @@ import numpy as np
 
 from variopt import PermutationSpace
 from variopt.algorithms.population.csa.operators import MixtureVariation
-from variopt.algorithms.population.permutation import SwapMutation
+from variopt.algorithms.population.permutation import InversionMutation, SwapMutation
 
 PickleRoundTripT = TypeVar("PickleRoundTripT")
 
@@ -22,13 +22,16 @@ class CSAOperatorSerializationTests:
 
     def test_mixture_variation_pickle_round_trips(self) -> None:
         space = PermutationSpace(size=4)
-        variation = MixtureVariation((SwapMutation(space),))
+        weights = (1e308, 1e308)
+        variation = MixtureVariation(
+            operators=(SwapMutation(space), InversionMutation(space)),
+            weights=weights,
+        )
+        parents = ((0, 1, 2, 3),)
 
         restored = pickle_round_trip(variation)
-        child = restored.apply(
-            ((0, 1, 2, 3),),
-            np.random.RandomState(0),
-        )
+        child = restored.apply(parents, np.random.RandomState(5))
 
         space.validate(child)
-        assert restored.weights == (1.0,)
+        assert child == variation.apply(parents, np.random.RandomState(5))
+        assert restored.weights == weights
