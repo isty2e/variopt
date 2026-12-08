@@ -13,6 +13,7 @@ from .....operators import VariationOperator
 from .....spaces import LeafPath, SearchSpace, StructuredSearchSpace
 from .....spaces.structured import require_space_candidate_value
 from .....spaces.types import SpaceCandidateValue
+from .....typevars import CandidateT
 from .crossover import uniform_crossover as _uniform_crossover
 from .mutation import (
     bounded_mutation as _bounded_mutation,
@@ -100,19 +101,14 @@ class CovarianceGuidedStructuredMutationOperator(
         ...
 
 
-class ValidatedParentVariationOperator(Protocol):
+class ValidatedParentVariationOperator(Protocol[CandidateT]):
     """Capability protocol for applying built-in operators to validated parents."""
-
-    @property
-    def arity(self) -> int:
-        """Return the required number of parent candidates."""
-        ...
 
     def apply_from_validated_parents(
         self,
-        parents: Sequence[SpaceCandidateValue],
+        parents: Sequence[CandidateT],
         random_state: np.random.RandomState,
-    ) -> SpaceCandidateValue:
+    ) -> CandidateT:
         """Return a child without revalidating already validated parents."""
         ...
 
@@ -132,16 +128,19 @@ def is_covariance_guided_structured_mutation_operator(
     return type(operator) is BoundedMutation
 
 
-def is_validated_parent_variation_operator(
-    operator: object,
-) -> TypeGuard[ValidatedParentVariationOperator]:
-    """Return whether one exact built-in operator supports validated-parent application."""
-    operator_type = type(operator)
-    return (
-        operator_type is UniformCrossover
-        or operator_type is RandomResetMutation
-        or operator_type is BoundedMutation
-    )
+def supports_validated_parent_application(
+    operator: VariationOperator[CandidateT],
+    *,
+    validated_parent_space: SearchSpace[BoundaryT, CandidateT],
+) -> TypeGuard[ValidatedParentVariationOperator[CandidateT]]:
+    """Check whether the exact built-in can reuse validation from this space."""
+    if (
+        type(operator) is UniformCrossover
+        or type(operator) is RandomResetMutation
+        or type(operator) is BoundedMutation
+    ):
+        return operator.space is validated_parent_space
+    return False
 
 
 @dataclass(frozen=True, slots=True)

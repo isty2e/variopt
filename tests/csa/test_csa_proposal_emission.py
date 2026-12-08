@@ -1,7 +1,10 @@
 """Behavioral tests for the issued-proposal hook and immutable ask transitions."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from typing import Literal
 
+import numpy as np
 import pytest
 from typing_extensions import override
 
@@ -12,14 +15,27 @@ from tests.csa_support import (
     perturbation_schedule,
     schedule,
 )
-from variopt import IntegerSpace, Observation, Proposal
-from variopt.algorithms.population.csa import CSAOptimizer
+from variopt import ArraySpace, IntegerSpace, Observation, Proposal, RealSpace
+from variopt.algorithms.population.csa import (
+    BoundedMutation,
+    CSAOptimizer,
+    CSAPerturbationSchedule,
+    CSAPerturbationSpec,
+    CSAProfile,
+    RandomResetMutation,
+    UniformCrossover,
+)
 from variopt.algorithms.population.csa.engine import CSAEngineState
 from variopt.algorithms.population.csa.generation.proposal import CSAProposalPolicy
 from variopt.algorithms.population.csa.generation.proposal.state.attribution import (
     PlannedProposalProvenance,
 )
+from variopt.algorithms.population.csa.generation.proposal.state.stats import (
+    ProposalNumericSubspaceCovarianceStat,
+)
 from variopt.algorithms.population.csa.trace.events import CSAEventTraceState
+from variopt.sampling import CandidateSampler
+from variopt.spaces import LeafPath
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +97,217 @@ def square_observations(
         )
         for proposal in proposals
     )
+
+
+class FixedArraySampler(CandidateSampler[tuple[float, ...]]):
+    def __init__(self, offset: float) -> None:
+        self.samples = iter(
+            (
+                (offset, -0.5),
+                (offset + 0.25, 0.5),
+                (offset + 0.5, 0.25),
+                (offset + 0.75, -0.25),
+            )
+        )
+
+    @override
+    def sample(self, random_state: np.random.RandomState) -> tuple[float, ...]:
+        return next(self.samples)
+
+
+@dataclass(frozen=True)
+class RecordingArraySpace(ArraySpace[float, float]):
+    checks: list[str] = field(default_factory=list, init=False, compare=False)
+
+    @override
+    def validate(self, candidate: tuple[float, ...]) -> None:
+        self.checks.append("validate")
+        super().validate(candidate)
+
+    @override
+    def active_leaf_paths_for_validated_candidate(
+        self,
+        candidate: tuple[float, ...],
+    ) -> tuple[LeafPath, ...]:
+        self.checks.append("traverse")
+        return super().active_leaf_paths_for_validated_candidate(candidate)
+
+
+def _filled_array_optimizer(
+    *,
+    space: ArraySpace[float, float],
+    perturbations: CSAPerturbationSchedule[tuple[float, ...]],
+    policy: CSAProposalPolicy,
+    offset: float,
+    seed: int = 0,
+) -> tuple[
+    CSAOptimizer[Sequence[float], tuple[float, ...]], CSAEngineState[tuple[float, ...]]
+]:
+    optimizer = CSAOptimizer.from_space_defaults(
+        space=space,
+        bank_capacity=4,
+        perturbation_schedule=perturbations,
+        profile=CSAProfile(seed_count=1, proposal_policy=policy),
+        sampler=FixedArraySampler(offset),
+        random_state=seed,
+    )
+    proposals, pending = optimizer.ask(optimizer.create_initial_state(), batch_size=4)
+    filled = optimizer.tell(
+        pending,
+        tuple(
+            Observation(
+                proposal=proposal,
+                candidate=proposal.candidate,
+                value=float(index),
+                score=float(index),
+            )
+            for index, proposal in enumerate(proposals)
+        ),
+    )
+    assert filled.banking_state.bank.is_full
+    assert filled.banking_state.reference_bank.is_full
+    return optimizer, filled
+
+
+@pytest.mark.parametrize("family", ["regular", "initial", "mutation"])
+def test_generation_rejects_parent_outside_operator_space(
+    family: Literal["regular", "initial", "mutation"],
+) -> None:
+    space = ArraySpace(RealSpace(-10.0, 10.0), length=2)
+    narrower = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+    reset = CSAPerturbationSpec(operator=RandomResetMutation(space=narrower))
+    crossover = CSAPerturbationSpec(operator=UniformCrossover(space=narrower))
+    optimizer, state = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            regular_family=(reset,) if family == "regular" else (),
+            initial_family=(crossover,) if family == "initial" else (),
+            mutation_family=(reset,) if family == "mutation" else (),
+        ),
+        policy=CSAProposalPolicy(enabled=False),
+        offset=8.0,
+        seed=2 if family == "initial" else 0,
+    )
+    snapshot = optimizer.state_to_dict(state)
+
+    with pytest.raises(ValueError, match="outside the declared bounds"):
+        _ = optimizer.ask(state, batch_size=1)
+
+    assert optimizer.state_to_dict(state) == snapshot
+
+
+@pytest.mark.parametrize("adaptation", [False, True])
+def test_generation_rejects_mismatched_operator_array_length(adaptation: bool) -> None:
+    leaf = RealSpace(-1.0, 1.0)
+    space = ArraySpace(leaf, length=2)
+    longer_space = ArraySpace(leaf, length=3)
+    optimizer, state = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=BoundedMutation(space=longer_space)),
+            ),
+        ),
+        policy=CSAProposalPolicy(enabled=adaptation),
+        offset=0.0,
+        seed=5,
+    )
+    snapshot = optimizer.state_to_dict(state)
+
+    with pytest.raises(ValueError, match="array candidate length does not match"):
+        _ = optimizer.ask(state, batch_size=1)
+
+    assert optimizer.state_to_dict(state) == snapshot
+
+
+def test_adaptive_mutation_checks_seed_before_validated_traversal() -> None:
+    space = ArraySpace(RealSpace(-10.0, 10.0), length=2)
+    narrower = RecordingArraySpace(RealSpace(-1.0, 1.0), length=2)
+    optimizer, state = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=BoundedMutation(space=narrower)),
+            ),
+        ),
+        policy=CSAProposalPolicy(enabled=True),
+        offset=8.0,
+    )
+
+    with pytest.raises(ValueError, match="outside the declared bounds"):
+        _ = optimizer.ask(state, batch_size=1)
+
+    assert narrower.checks == ["validate"]
+
+
+def test_adaptive_mutation_rejects_child_outside_optimizer_space() -> None:
+    space = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+    wider = ArraySpace(RealSpace(-10.0, 10.0), length=2)
+    optimizer, state = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=RandomResetMutation(space=wider)),
+            ),
+        ),
+        policy=CSAProposalPolicy(enabled=True),
+        offset=0.0,
+    )
+
+    with pytest.raises(ValueError, match="outside the declared bounds"):
+        _ = optimizer.ask(state, batch_size=1)
+
+
+def test_distinct_compatible_space_preserves_covariance_and_resume() -> None:
+    space = ArraySpace(RealSpace(-10.0, 10.0), length=2)
+    separate = ArraySpace(RealSpace(-10.0, 10.0), length=2)
+    policy = CSAProposalPolicy(
+        enabled=True,
+        numeric_covariance_strength=1.0,
+        numeric_covariance_min_observations=1,
+    )
+    covariance = ProposalNumericSubspaceCovarianceStat(
+        leaf_paths=((0,), (1,)),
+        observation_count=1,
+        discounted_weight=1.0,
+        discounted_displacement_sum=(1.0, 1.0),
+        discounted_outer_product_sum=((1.0, 1.0), (1.0, 1.0)),
+    )
+    shared, without_covariance = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=BoundedMutation(space=space)),
+            ),
+        ),
+        policy=policy,
+        offset=5.0,
+    )
+    distinct, _ = _filled_array_optimizer(
+        space=space,
+        perturbations=CSAPerturbationSchedule(
+            mutation_family=(
+                CSAPerturbationSpec(operator=BoundedMutation(space=separate)),
+            ),
+        ),
+        policy=policy,
+        offset=5.0,
+    )
+    state = replace(
+        without_covariance,
+        proposal_state=replace(
+            without_covariance.proposal_state,
+            numeric_covariance_stats=(covariance,),
+        ),
+    )
+    resumed = distinct.state_from_dict(shared.state_to_dict(state))
+
+    unguided, _ = shared.ask(without_covariance)
+    guided, shared_state = shared.ask(state)
+    resumed_guided, resumed_state = distinct.ask(resumed)
+
+    assert guided != unguided
+    assert (guided, shared_state) == (resumed_guided, resumed_state)
 
 
 @pytest.mark.parametrize("adaptation", [False, True])
