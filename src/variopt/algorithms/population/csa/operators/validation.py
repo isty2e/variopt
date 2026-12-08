@@ -28,7 +28,7 @@ def validate_fraction(value: float, *, name: str) -> None:
     ValueError
         If ``value`` is outside ``(0.0, 1.0]``.
     """
-    if value <= 0.0 or value > 1.0:
+    if not 0.0 < value <= 1.0:
         msg = f"{name} must be in the interval (0.0, 1.0]"
         raise ValueError(msg)
 
@@ -48,7 +48,7 @@ def validate_probability(value: float, *, name: str) -> None:
     ValueError
         If ``value`` is outside ``[0.0, 1.0]``.
     """
-    if value < 0.0 or value > 1.0:
+    if not 0.0 <= value <= 1.0:
         msg = f"{name} must be in the interval [0.0, 1.0]"
         raise ValueError(msg)
 
