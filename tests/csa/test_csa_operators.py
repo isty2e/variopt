@@ -848,6 +848,22 @@ class OperatorTests:
                 random_state=rng(0),
             )
 
+    @pytest.mark.parametrize("weight", [nan, inf])
+    def test_mixture_rejects_nonfinite_weights_at_construction(
+        self,
+        weight: float,
+    ) -> None:
+        space = IntegerSpace(0, 9)
+
+        with pytest.raises(ValueError, match="weights must be finite"):
+            _ = MixtureVariation(
+                operators=(
+                    RandomResetMutation(space=space),
+                    BoundedMutation(space=space),
+                ),
+                weights=(weight, 0.0),
+            )
+
     def test_mixture_variation_supports_mixed_arities(self) -> None:
         space = IntegerSpace(0, 9)
         operator = MixtureVariation(

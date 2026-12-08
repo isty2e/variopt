@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from math import isfinite
 from typing import Generic
 
 import numpy as np
@@ -30,8 +31,8 @@ class MixtureVariation(
     operators : Sequence[VariationOperator[CandidateT]]
         Operator family to sample from.
     weights : Sequence[float] | None, optional
-        Optional non-negative weights aligned with ``operators``. When omitted,
-        the family is sampled uniformly.
+        Finite, non-negative weights aligned with ``operators``, with at least
+        one positive entry. When omitted, the family is sampled uniformly.
     """
 
     operators: tuple[VariationOperator[CandidateT], ...]
@@ -58,6 +59,10 @@ class MixtureVariation(
 
         if any(weight < 0.0 for weight in weight_tuple):
             msg = "weights must be non-negative"
+            raise ValueError(msg)
+
+        if any(not isfinite(weight) for weight in weight_tuple):
+            msg = "weights must be finite"
             raise ValueError(msg)
 
         if all(weight == 0.0 for weight in weight_tuple):

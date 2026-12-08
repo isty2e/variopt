@@ -20,6 +20,8 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- `MixtureVariation` rejects non-finite weights at construction, as required
+  by the CSA configuration manifest.
 - Built-in CSA variation operators reject `NaN` for fractions and
   recombination probabilities at construction.
 - Stale-async runs with `count_evaluation_cost=False` count attempt slots at
