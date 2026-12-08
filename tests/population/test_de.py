@@ -1,7 +1,7 @@
 """Tests for the native differential-evolution optimizer."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from math import exp, inf, log, nan
 from typing import TypeVar
 
@@ -21,6 +21,7 @@ from variopt import (
     Problem,
     Proposal,
     RealSpace,
+    RunExecutionFailed,
     Study,
     UnsupportedEvaluationFailureError,
 )
@@ -31,6 +32,7 @@ from variopt.algorithms.population.de import (
 )
 from variopt.algorithms.population.de.variation import differential_evolution_variation
 from variopt.evaluators import SequentialEvaluator
+from variopt.randomness import RandomStateSnapshot
 from variopt.sampling import CandidateSampler
 from variopt.spaces import (
     LeafPath,
@@ -196,6 +198,20 @@ class RecordingDecadeObjective(Objective[tuple[float, ...]]):
             else candidate
         )
         return float(sum((coordinate + 7.0) ** 2 for coordinate in coordinates))
+
+
+@dataclass(frozen=True)
+class CountingIntegerArraySpace(ArraySpace[int, int]):
+    """Track whole-candidate checks without changing the domain."""
+
+    validation_calls: list[tuple[int, ...]] = field(
+        default_factory=list, init=False, compare=False
+    )
+
+    @override
+    def validate(self, candidate: tuple[int, ...]) -> None:
+        super().validate(candidate)
+        self.validation_calls.append(candidate)
 
 
 def _single_leaf_donor(
@@ -508,6 +524,83 @@ class DifferentialEvolutionOptimizerTests:
         assert tuple(proposal.candidate for proposal in proposals_a) == tuple(
             proposal.candidate for proposal in proposals_b
         )
+
+
+class DifferentialEvolutionParentValidationTests:
+    def test_duplicate_members_are_checked_once_per_slot_and_generation(self) -> None:
+        space = CountingIntegerArraySpace(IntegerSpace(2, 2), length=2)
+        optimizer = DifferentialEvolutionOptimizer(
+            space=space, population_size=4, random_state=0
+        )
+        study = Study(
+            problem=Problem(space=space, objective=sum),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator(),
+        )
+        _, state = study.optimize(max_evaluations=4, batch_size=4)
+
+        for batch_size, validation_count in ((1, 8), (3, 0), (1, 8)):
+            space.validation_calls.clear()
+            proposals, state = optimizer.ask(state, batch_size=batch_size)
+
+            # Each new generation checks four parent slots and four trials.
+            assert space.validation_calls == [(2, 2)] * validation_count
+            assert len(proposals) == batch_size
+
+            state = optimizer.tell(
+                state,
+                tuple(
+                    Observation(
+                        proposal=proposal,
+                        candidate=proposal.candidate,
+                        value=4.0,
+                        score=4.0,
+                    )
+                    for proposal in proposals
+                ),
+            )
+
+    def test_invalid_parent_is_rejected_in_first_use_order(self) -> None:
+        space = ArraySpace(IntegerSpace(0, 10), length=2)
+        optimizer = DifferentialEvolutionOptimizer(
+            space=space, population_size=4, random_state=0
+        )
+        study = Study(
+            problem=Problem(space=space, objective=sum),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator(),
+        )
+        _, state = study.optimize(max_evaluations=4, batch_size=4)
+        first, second, third, fourth = state.population
+        invalid_state = replace(
+            state,
+            # Seed 0 picks slot 3 before slot 1 after validating the target.
+            random_state=RandomStateSnapshot.from_seed(0),
+            population=(
+                first,
+                replace(second, candidate=(11, 0)),
+                third,
+                replace(fourth, candidate=(0,)),
+            ),
+        )
+
+        with pytest.raises(ValueError, match="array candidate length"):
+            _ = optimizer.ask(invalid_state, batch_size=1)
+
+        with pytest.raises(RunExecutionFailed, match="array candidate length") as error:
+            _ = study.optimize(max_evaluations=1, initial_state=invalid_state)
+
+        assert isinstance(error.value.cause, ValueError)
+        assert error.value.partial_report.evaluation_count == 0
+        assert error.value.partial_state is invalid_state
+
+    def test_public_variation_still_rejects_invalid_parents(self) -> None:
+        operator = DifferentialEvolutionVariation(
+            space=IntegerSpace(0, 10), mutation_range=(0.0, 0.0)
+        )
+
+        with pytest.raises(ValueError, match="outside the declared bounds"):
+            _ = operator.apply((1, 2, 11, 4), np.random.RandomState(0))
 
 
 class DifferentialEvolutionLogScaleTests:

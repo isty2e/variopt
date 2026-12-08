@@ -39,6 +39,7 @@ from variopt import (
     Proposal,
     Study,
 )
+from variopt.algorithms.population import DifferentialEvolutionOptimizer
 from variopt.algorithms.population.csa import CSAOptimizer, CSAProfile
 from variopt.algorithms.population.csa.generation.proposal import CSAProposalPolicy
 from variopt.artifacts import (
@@ -176,6 +177,41 @@ class OutcomeAwareExactAsyncBatchQueueOptimizer(OutcomeAwareBatchQueueOptimizer)
 
 class StudyExactAsyncTests:
     """Coverage for exact-async Study execution and session lifecycle."""
+
+    @pytest.mark.parametrize("split_after", [2, 5, 8])
+    def test_de_resume_preserves_population_and_rng(self, split_after: int) -> None:
+        space = IntegerSpace(0, 10)
+        problem = Problem(space=space, objective=SquareObjective())
+        optimizer = DifferentialEvolutionOptimizer(
+            space=space, population_size=4, random_state=17
+        )
+        sync_study = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=SequentialEvaluator(),
+        )
+        async_study = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=OutOfOrderAsyncEvaluator(),
+        )
+
+        expected, expected_state = sync_study.optimize(max_evaluations=13, batch_size=3)
+        first, state = async_study.optimize(
+            max_evaluations=split_after,
+            batch_size=3,
+            execution_model=EXACT_ASYNC_EXECUTION_MODEL,
+        )
+        second, state = async_study.optimize(
+            max_evaluations=13 - split_after,
+            batch_size=3,
+            initial_state=state,
+            execution_model=EXACT_ASYNC_EXECUTION_MODEL,
+        )
+
+        assert first.observations + second.observations == expected.observations
+        assert first.evaluation_count + second.evaluation_count == 13
+        assert state == expected_state
 
     def test_step_rejects_exact_async_model_with_non_async_evaluator(self) -> None:
         problem = Problem(
