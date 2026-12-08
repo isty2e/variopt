@@ -25,6 +25,8 @@ CandidateT = TypeVar("CandidateT")
 # Version 2 forms donors on log-scaled leaves in log coordinates; version 1
 # combined raw values on every leaf.
 _DIFFERENTIAL_EVOLUTION_OPERATOR_VERSION = 2
+# Version 2 compares draws to exact cumulative weight ratios.
+_MIXTURE_OPERATOR_VERSION = 2
 
 
 def project_sampler(
@@ -174,6 +176,7 @@ def project_variation_operator(
                 ],
                 "weights": list(operator.weights),
             },
+            version=_MIXTURE_OPERATOR_VERSION,
         )
 
     if isinstance(operator, OrderCrossover):

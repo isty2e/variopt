@@ -3,8 +3,6 @@
 from collections.abc import Sequence
 from typing import TypeVar
 
-import numpy as np
-
 from .....spaces import SearchSpace, StructuredSearchSpace
 from .....spaces.types import SpaceCandidateValue
 
@@ -75,37 +73,6 @@ def require_parent_count(
     if len(parents) != arity:
         msg = f"expected exactly {arity} parent candidate(s), got {len(parents)}"
         raise ValueError(msg)
-
-
-def sample_weighted_index(
-    weights: Sequence[float],
-    random_state: np.random.RandomState,
-) -> int:
-    """Return one sampled operator index from non-negative weights.
-
-    Parameters
-    ----------
-    weights : Sequence[float]
-        Non-negative sampling weights.
-    random_state : np.random.RandomState
-        Random state used for sampling.
-
-    Returns
-    -------
-    int
-        Sampled weight index. When all weights are zero, the final index is
-        returned by construction.
-    """
-    total_weight = sum(weights)
-    threshold = float(random_state.random_sample()) * total_weight
-    cumulative_weight = 0.0
-
-    for index, weight in enumerate(weights):
-        cumulative_weight += weight
-        if threshold <= cumulative_weight:
-            return index
-
-    return len(weights) - 1
 
 
 def require_structured_space(

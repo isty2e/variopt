@@ -20,6 +20,7 @@ from variopt import (
     RealSpace,
     RecordSpace,
     Study,
+    VariationOperator,
 )
 from variopt.algorithms.population.csa import (
     BoundedMutation,
@@ -217,6 +218,27 @@ class IntegerSquareObjective(Objective[int]):
     @override
     def evaluate(self, candidate: int) -> float:
         return float(candidate * candidate)
+
+
+@dataclass(frozen=True)
+class _IndexedOperator(VariationOperator[int]):
+    index: int
+
+    @property
+    @override
+    def arity(self) -> int:
+        return 1
+
+    @override
+    def apply(self, parents: Sequence[int], random_state: np.random.RandomState) -> int:
+        return self.index
+
+
+def _indexed_mixture(weights: tuple[float, ...]) -> MixtureVariation[int]:
+    return MixtureVariation(
+        operators=tuple(_IndexedOperator(index) for index in range(len(weights))),
+        weights=weights,
+    )
 
 
 class OperatorTests:
@@ -881,6 +903,60 @@ class OperatorTests:
 
         assert operator.arity == 2
         assert child == 9
+
+    def test_mixture_skips_zero_weight_at_zero_draw(self) -> None:
+        operator = _indexed_mixture((0.0, 1.0, 0.0))
+        random_state = rng(7)
+        state = random_state.get_state()
+        assert isinstance(state, tuple)
+        algorithm, keys, *_ = state
+        keys[:2] = 0
+        zero_draw_state = (algorithm, keys, 0, 0, 0.0)
+        random_state.set_state(zero_draw_state)
+        assert random_state.random_sample() == 0.0
+        random_state.set_state(zero_draw_state)
+
+        assert operator.apply(parents=(0,), random_state=random_state) == 1
+
+    @pytest.mark.parametrize(
+        ("weights", "seed", "expected"),
+        [
+            pytest.param((1e308, 1e308), 5, 0, id="overflowing-total"),
+            pytest.param((5e-324, 5e-324), 0, 1, id="subnormal-threshold"),
+            pytest.param((5e-324, 0.0), 0, 0, id="trailing-zero-at-rounded-total"),
+        ],
+    )
+    def test_mixture_samples_extreme_finite_weights_with_one_draw(
+        self,
+        weights: tuple[float, ...],
+        seed: int,
+        expected: int,
+    ) -> None:
+        operator = _indexed_mixture(weights)
+        random_state = rng(seed)
+        reference = rng(seed)
+        _ = reference.random_sample()
+
+        assert operator.apply(parents=(0,), random_state=random_state) == expected
+        assert random_state.random_sample() == reference.random_sample()
+
+    @pytest.mark.parametrize(
+        ("shift_tail", "expected"),
+        [(False, 0), (True, 2)],
+        ids=["exact-boundary", "boundary-rounded-up-to-draw"],
+    )
+    def test_mixture_compares_against_exact_closed_upper_bound(
+        self,
+        shift_tail: bool,
+        expected: int,
+    ) -> None:
+        draw = rng(0).random_sample()
+        tail = 1.0 - draw
+        if shift_tail:
+            tail = nextafter(tail, inf)
+        operator = _indexed_mixture((draw, 0.0, tail))
+
+        assert operator.apply(parents=(0,), random_state=rng(0)) == expected
 
     def test_builtin_mutations_preserve_candidate_when_active_topology_is_empty(
         self,

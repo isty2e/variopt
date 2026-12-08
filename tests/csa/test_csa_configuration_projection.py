@@ -720,9 +720,12 @@ class CSAConfigurationProjectionTests:
             random_state=5,
         )
 
-        canonical_json = optimizer.configuration_manifest().canonical_json()
+        manifest = optimizer.configuration_manifest()
+        canonical_json = manifest.canonical_json()
 
-        assert "variopt.operator.mixture" in canonical_json
+        assert builtin_component_versions(manifest.to_dict())[
+            "variopt.operator.mixture"
+        ] == {2}
         assert "variopt.operator.differential-evolution" in canonical_json
         assert "variopt.csa.cutoff-schedule.local-route" in canonical_json
         assert "variopt.csa.niche-quality-policy" in canonical_json
@@ -1313,6 +1316,7 @@ class CSAConfigurationProjectionCoverageTests:
             "__orig_class__",
             "operators",
             "weights",
+            "_weight_intervals",
         }
         assert {field.name for field in fields(OrderCrossover)} == {
             "space",

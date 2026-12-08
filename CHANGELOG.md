@@ -20,8 +20,14 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
-- `MixtureVariation` rejects non-finite weights at construction, as required
-  by the CSA configuration manifest.
+- `MixtureVariation` rejects non-finite weights at construction and never
+  selects a zero-weight operator. It compares draws against exact cumulative
+  weight ratios, including when the float sum would overflow or the weights
+  are subnormal. Same-seed choices can differ where the old calculation rounded
+  the threshold into a different interval. Built-in mixtures now use manifest
+  component version 2, so a restore guard rejects their earlier fingerprints.
+  Checkpoint payloads are unchanged. To replay a version-1 mixture exactly,
+  use the original software environment.
 - Built-in CSA variation operators reject `NaN` for fractions and
   recombination probabilities at construction.
 - Stale-async runs with `count_evaluation_cost=False` count attempt slots at
