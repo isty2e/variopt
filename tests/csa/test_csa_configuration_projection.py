@@ -1,6 +1,6 @@
 """Tests for resolved CSA optimizer configuration projection."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import fields, replace
 
 import numpy as np
@@ -43,7 +43,12 @@ from variopt.algorithms.population.permutation import (
     SwapMutation,
 )
 from variopt.diversity import DiversityMetric, StructuredSpaceDiversityMetric
-from variopt.json_types import JSONValue, require_json_list, require_json_mapping
+from variopt.json_types import (
+    JSONDict,
+    JSONValue,
+    require_json_list,
+    require_json_mapping,
+)
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
 from variopt.spaces import (
@@ -69,27 +74,26 @@ def component_descriptor(
     )
 
 
-def builtin_component_versions(value: JSONValue) -> dict[str, set[int]]:
-    """Return the versions recorded for each built-in component identifier."""
-    versions: dict[str, set[int]] = {}
+def _builtin_component_nodes(value: JSONValue) -> Iterator[JSONDict]:
     pending: list[JSONValue] = [value]
     while pending:
         node = pending.pop()
         if isinstance(node, list):
             pending.extend(node)
-            continue
-        if not isinstance(node, dict):
-            continue
+        elif isinstance(node, dict):
+            if node.get("kind") == "builtin":
+                yield node
+            pending.extend(node.values())
 
+
+def builtin_component_versions(value: JSONValue) -> dict[str, set[int]]:
+    """Return the versions recorded for each built-in component identifier."""
+    versions: dict[str, set[int]] = {}
+    for node in _builtin_component_nodes(value):
         identifier = node.get("identifier")
         version = node.get("version")
-        if (
-            node.get("kind") == "builtin"
-            and isinstance(identifier, str)
-            and isinstance(version, int)
-        ):
+        if isinstance(identifier, str) and isinstance(version, int):
             versions.setdefault(identifier, set()).add(version)
-        pending.extend(node.values())
 
     return versions
 
@@ -722,10 +726,19 @@ class CSAConfigurationProjectionTests:
 
         manifest = optimizer.configuration_manifest()
         canonical_json = manifest.canonical_json()
+        (mixture_node,) = (
+            node
+            for node in _builtin_component_nodes(manifest.to_dict())
+            if node["identifier"] == "variopt.operator.mixture"
+        )
+        mixture_configuration = require_json_mapping(
+            mixture_node["configuration"],
+            field_name="mixture.configuration",
+        )
 
-        assert builtin_component_versions(manifest.to_dict())[
-            "variopt.operator.mixture"
-        ] == {2}
+        assert mixture_node["version"] == 2
+        assert mixture_configuration["weights"] == [1.0, 2.0]
+        assert mixture_configuration.keys() == {"operators", "weights"}
         assert "variopt.operator.differential-evolution" in canonical_json
         assert "variopt.csa.cutoff-schedule.local-route" in canonical_json
         assert "variopt.csa.niche-quality-policy" in canonical_json
