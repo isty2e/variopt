@@ -1,6 +1,7 @@
 """Tests for stale-async Study execution."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Protocol, TypeAlias, final, runtime_checkable
 
 import pytest
@@ -355,6 +356,49 @@ class PendingAskUnsafeRollingStaleAsyncOptimizer(
 
 
 @final
+class CheckpointingBatchQueueOptimizer(FailureRecordingBatchQueueOptimizer):
+    """Serve a bounded batch queue and checkpoint after complete issued blocks."""
+
+    def __init__(
+        self,
+        proposal_batches: list[tuple[Proposal[int], ...]],
+        *,
+        checkpoint_interval: int,
+    ) -> None:
+        super().__init__(proposal_batches=proposal_batches)
+        self._proposal_count = sum(len(batch) for batch in proposal_batches)
+        self._checkpoint_interval = checkpoint_interval
+
+    @override
+    def ask(
+        self,
+        state: FailureRecordingBatchQueueOptimizerState,
+        batch_size: int = 1,
+    ) -> tuple[tuple[Proposal[int], ...], FailureRecordingBatchQueueOptimizerState]:
+        proposals, next_state = super().ask(state, batch_size=batch_size)
+        if len(proposals) <= batch_size:
+            return proposals, next_state
+
+        return proposals[:batch_size], replace(
+            next_state,
+            remaining_batches=(proposals[batch_size:],) + next_state.remaining_batches,
+        )
+
+    @override
+    def is_checkpoint_safe_state(
+        self,
+        state: FailureRecordingBatchQueueOptimizerState,
+    ) -> bool:
+        issued = self._proposal_count - sum(
+            len(batch) for batch in state.remaining_batches
+        )
+        completed = sum(len(batch) for batch in state.tell_history) + sum(
+            len(batch) for batch in state.failure_history
+        )
+        return issued == completed and completed % self._checkpoint_interval == 0
+
+
+@final
 class TellFailingStaleAsyncOptimizer(
     RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]],
 ):
@@ -445,6 +489,76 @@ class ScriptedNonBlockingAttemptBatchSession(
         if self._cancelled_handles is not None:
             self._cancelled_handles.append(self.handle)
         self._poll_results.clear()
+
+
+@final
+class GroupedSessionAsyncEvaluator(SessionRecordingAsyncEvaluator):
+    """Record submissions and return a deterministic partition of completions."""
+
+    def __init__(
+        self,
+        *,
+        completion_group_size: int,
+        groups_per_poll: int,
+        reverse_groups: bool = False,
+        evaluation_counts: tuple[int, ...] | None = None,
+    ) -> None:
+        super().__init__()
+        self._completion_group_size = completion_group_size
+        self._groups_per_poll = groups_per_poll
+        self._reverse_groups = reverse_groups
+        self._evaluation_counts = evaluation_counts
+        self.submitted_candidates: list[int] = []
+
+    def _attempt_for_request(
+        self,
+        problem: Problem[int, int],
+        request: EvaluationRequest[int],
+    ) -> StaleAsyncAttemptBatch:
+        attempt = make_observation_payload_attempt(problem=problem, request=request)
+        if self._evaluation_counts is None:
+            return attempt
+
+        evaluation_count = self._evaluation_counts[request.candidate]
+        return EvaluationAttemptBatch(
+            attempts=tuple(
+                replace(slot, evaluation_count=evaluation_count)
+                for slot in attempt.attempts
+            ),
+        )
+
+    @override
+    def open_attempt_session(
+        self,
+        problem: Problem[int, int],
+        requests: Sequence[EvaluationRequest[int]],
+    ) -> EvaluationBatchSession[StaleAsyncAttemptBatch]:
+        self.opened_batch_sizes += (len(requests),)
+        self.submitted_candidates.extend(request.candidate for request in requests)
+        handle = EvaluationBatchHandle(
+            batch_id=f"grouped-batch-{len(self.opened_batch_sizes)}",
+            request_count=len(requests),
+        )
+        attempts = tuple(
+            self._attempt_for_request(problem, request) for request in requests
+        )
+        groups = tuple(
+            CompletionGroup(
+                start_index=start,
+                outcomes=attempts[start : start + self._completion_group_size],
+            )
+            for start in range(0, len(attempts), self._completion_group_size)
+        )
+        if self._reverse_groups:
+            groups = groups[::-1]
+
+        return ScriptedNonBlockingAttemptBatchSession(
+            handle=handle,
+            poll_results=tuple(
+                groups[start : start + self._groups_per_poll]
+                for start in range(0, len(groups), self._groups_per_poll)
+            ),
+        )
 
 
 @final
@@ -647,6 +761,86 @@ class HolAvoidanceAsyncEvaluator(
         self._sessions[handle.batch_id].cancel()
 
 
+def check_stale_async_slot_budget(
+    *,
+    max_evaluations: int,
+    batch_size: int,
+    ask_width: int,
+    completion_layout: tuple[int, int, bool],
+    evaluation_counts: tuple[int, ...],
+    failed_candidates: tuple[int, ...],
+    checkpoint_interval: int | None,
+) -> None:
+    """Check submission and report invariants for a finite, ordered proposal queue."""
+    proposal_count = len(evaluation_counts)
+    proposals = tuple(
+        Proposal(candidate=index, proposal_id=f"candidate-{index}")
+        for index in range(proposal_count)
+    )
+    optimizer = CheckpointingBatchQueueOptimizer(
+        proposal_batches=[
+            proposals[start : start + ask_width]
+            for start in range(0, proposal_count, ask_width)
+        ],
+        checkpoint_interval=checkpoint_interval or 1,
+    )
+    completion_group_size, groups_per_poll, reverse_groups = completion_layout
+    evaluator = GroupedSessionAsyncEvaluator(
+        completion_group_size=completion_group_size,
+        groups_per_poll=groups_per_poll,
+        reverse_groups=reverse_groups,
+        evaluation_counts=evaluation_counts,
+    )
+    problem = Problem(
+        space=IntegerSpace(low=0, high=max(1, proposal_count)),
+        objective=FailingCandidateObjective(failed_candidates),
+    )
+    study: StaleAsyncFailureRecordingStudy = Study(
+        problem=problem,
+        run_method=optimizer,
+        evaluator=evaluator,
+    )
+
+    report, state = study.run(
+        max_evaluations=max_evaluations,
+        batch_size=batch_size,
+        execution_model=STALE_ASYNC_EXECUTION_MODEL,
+        count_evaluation_cost=False,
+        stop_at_checkpoint_boundary=checkpoint_interval is not None,
+    )
+
+    slot_limit = min(max_evaluations, proposal_count)
+    submitted_count = len(evaluator.submitted_candidates)
+    retained_count = len(report.records) + len(report.failures)
+    assert retained_count <= submitted_count <= slot_limit
+    assert evaluator.submitted_candidates == list(range(submitted_count))
+
+    if checkpoint_interval is None:
+        assert retained_count == submitted_count == slot_limit
+    else:
+        assert retained_count % checkpoint_interval == 0
+        if slot_limit <= checkpoint_interval:
+            assert submitted_count == slot_limit
+            assert retained_count == (
+                slot_limit if slot_limit == checkpoint_interval else 0
+            )
+
+    # Any retained cut is a prefix: the queue is ordered and checkpointable
+    # only when all its issued requests have finished.
+    failed = frozenset(failed_candidates)
+    assert sorted(record.candidate for record in report.records) == [
+        index for index in range(retained_count) if index not in failed
+    ]
+    assert sorted(failure.candidate for failure in report.failures) == [
+        index for index in range(retained_count) if index in failed
+    ]
+    assert report.evaluation_count == sum(evaluation_counts[:retained_count])
+    assert (
+        tuple(proposal for batch in state.remaining_batches for proposal in batch)
+        == (proposals[retained_count:])
+    )
+
+
 class StudyStaleAsyncTests:
     """Coverage for stale-async Study execution behavior."""
 
@@ -744,7 +938,25 @@ class StudyStaleAsyncTests:
         ) == ("p-2", "p-1", "spawn-p-2", "spawn-p-1")
         assert report.refinements == ()
 
-    def test_run_stale_async_refill_respects_default_evaluation_budget(self) -> None:
+    @pytest.mark.parametrize(
+        "count_evaluation_cost", [False, True], ids=["attempt-slots", "evaluation-cost"]
+    )
+    @pytest.mark.parametrize(
+        ("max_evaluations", "expected_batch_sizes", "expected_ids"),
+        [
+            (0, (), ()),
+            (1, (1,), ("p-1",)),
+            (2, (2,), ("p-2", "p-1")),
+            (3, (2, 1), ("p-2", "p-1", "spawn-p-2")),
+        ],
+    )
+    def test_run_stale_async_keeps_submissions_within_budget(
+        self,
+        count_evaluation_cost: bool,
+        max_evaluations: int,
+        expected_batch_sizes: tuple[int, ...],
+        expected_ids: tuple[str, ...],
+    ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=20),
             objective=SquareObjective(),
@@ -763,19 +975,134 @@ class StudyStaleAsyncTests:
         )
 
         report, final_state = study.run(
+            max_evaluations=max_evaluations,
+            batch_size=2,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=count_evaluation_cost,
+        )
+
+        assert evaluator.opened_batch_sizes == expected_batch_sizes
+        assert final_state.ask_history == expected_batch_sizes
+        assert report.evaluation_count == max_evaluations
+        assert (
+            tuple(record.proposal.proposal_id for record in report.records)
+            == expected_ids
+        )
+
+    @pytest.mark.parametrize(
+        ("completion_group_size", "expected_tell_sizes"),
+        [(1, (1, 1, 1)), (2, (2, 1))],
+    )
+    def test_run_stale_async_caps_refills_after_a_poll(
+        self,
+        completion_group_size: int,
+        expected_tell_sizes: tuple[int, ...],
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=20),
+            objective=SquareObjective(),
+        )
+        optimizer = RollingStaleAsyncOptimizer(
+            proposals=(
+                Proposal(candidate=4, proposal_id="p-1"),
+                Proposal(candidate=2, proposal_id="p-2"),
+            ),
+        )
+        evaluator = GroupedSessionAsyncEvaluator(
+            completion_group_size=completion_group_size,
+            groups_per_poll=2,
+        )
+        study: StaleAsyncScalarStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, final_state = study.run(
             max_evaluations=3,
             batch_size=2,
             execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
         )
 
         assert evaluator.opened_batch_sizes == (2, 1)
         assert final_state.ask_history == (2, 1)
-        assert report.evaluation_count == 3
-        assert tuple(record.proposal.proposal_id for record in report.records) == (
-            "p-2",
-            "p-1",
-            "spawn-p-2",
+        assert (
+            tuple(len(batch) for batch in final_state.tell_history)
+            == expected_tell_sizes
         )
+        assert tuple(record.proposal.proposal_id for record in report.records) == (
+            "p-1",
+            "p-2",
+            "spawn-p-1",
+        )
+        assert report.evaluation_count == 3
+
+    @pytest.mark.parametrize("max_evaluations", [2, 5, 11])
+    @pytest.mark.parametrize("checkpoint_interval", [None, 2, 4])
+    @pytest.mark.parametrize(
+        ("batch_size", "ask_width", "completion_layout"),
+        [
+            pytest.param(4, 6, (1, 1, True), id="out-of-order"),
+            pytest.param(6, 3, (1, 2, False), id="short-ask-multi-group"),
+            pytest.param(5, 5, (2, 1, True), id="coalesced-out-of-order"),
+        ],
+    )
+    def test_run_stale_async_preserves_slot_budget_properties(
+        self,
+        max_evaluations: int,
+        checkpoint_interval: int | None,
+        batch_size: int,
+        ask_width: int,
+        completion_layout: tuple[int, int, bool],
+    ) -> None:
+        check_stale_async_slot_budget(
+            max_evaluations=max_evaluations,
+            batch_size=batch_size,
+            ask_width=ask_width,
+            completion_layout=completion_layout,
+            evaluation_counts=(0, 2, 9, 1, 0, 3, 1, 8),
+            failed_candidates=(0, 2, 5),
+            checkpoint_interval=checkpoint_interval,
+        )
+
+    def test_run_stale_async_charges_actual_submissions_including_failed_attempts(
+        self,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=FailingCandidateObjective(failed_candidates=(2,)),
+        )
+        first, second, third, fourth, surplus = (
+            Proposal(candidate=index, proposal_id=f"p-{index}") for index in range(1, 6)
+        )
+        optimizer = FailureRecordingBatchQueueOptimizer(
+            proposal_batches=[(first, second), (third,), (fourth,), (surplus,)],
+        )
+        evaluator = SessionRecordingAsyncEvaluator()
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, final_state = study.run(
+            max_evaluations=4,
+            batch_size=4,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
+        )
+
+        assert evaluator.opened_batch_sizes == (2, 1, 1)
+        assert final_state.ask_history == (4, 1, 1)
+        assert final_state.remaining_batches == ((surplus,),)
+        assert tuple(failure.proposal_id for failure in report.failures) == ("p-2",)
+        assert tuple(record.proposal.proposal_id for record in report.records) == (
+            "p-1",
+            "p-3",
+            "p-4",
+        )
+        assert report.evaluation_count == 4
 
     @pytest.mark.parametrize("count_evaluation_cost", [True, False])
     def test_run_stale_async_rejects_negative_budget_before_opening_session(
@@ -833,8 +1160,12 @@ class StudyStaleAsyncTests:
 
         assert evaluator.opened_batch_sizes == ()
 
+    @pytest.mark.parametrize(
+        "count_evaluation_cost", [False, True], ids=["attempt-slots", "evaluation-cost"]
+    )
     def test_run_stale_async_stops_refill_after_checkpoint_safe_boundary(
         self,
+        count_evaluation_cost: bool,
     ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=20),
@@ -857,6 +1188,7 @@ class StudyStaleAsyncTests:
             max_evaluations=4,
             batch_size=2,
             execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=count_evaluation_cost,
             stop_at_checkpoint_boundary=True,
         )
 
@@ -866,6 +1198,56 @@ class StudyStaleAsyncTests:
             "p-2",
         )
         assert final_state.tell_history == ((report.records[0],),)
+
+    @pytest.mark.parametrize(
+        ("checkpoint_interval", "expected_ids"),
+        [(1, ("p-2", "p-1", "p-3")), (4, ())],
+        ids=["reaches-checkpoint", "drains-and-rolls-back"],
+    )
+    def test_run_stale_async_checkpoint_respects_slot_budget(
+        self,
+        checkpoint_interval: int,
+        expected_ids: tuple[str, ...],
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        first, second, third, surplus = (
+            Proposal(candidate=index, proposal_id=f"p-{index}") for index in range(1, 5)
+        )
+        optimizer = CheckpointingBatchQueueOptimizer(
+            proposal_batches=[(first, second), (third,), (surplus,)],
+            checkpoint_interval=checkpoint_interval,
+        )
+        evaluator = CancellationRecordingSessionAsyncEvaluator()
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        report, final_state = study.run(
+            max_evaluations=3,
+            batch_size=2,
+            execution_model=STALE_ASYNC_EXECUTION_MODEL,
+            count_evaluation_cost=False,
+            stop_at_checkpoint_boundary=True,
+        )
+
+        assert evaluator.opened_batch_sizes == (2, 1)
+        assert evaluator.pending_attempt_batch_ids == ()
+        assert optimizer.is_checkpoint_safe_state(final_state)
+        assert (
+            tuple(record.proposal.proposal_id for record in report.records)
+            == expected_ids
+        )
+        assert report.evaluation_count == len(expected_ids)
+        if expected_ids:
+            assert final_state.remaining_batches == ((surplus,),)
+        else:
+            assert final_state == optimizer.create_initial_state()
+            assert evaluator.cancelled_batch_ids == ()
 
     def test_run_stale_async_keeps_refilling_without_unsafe_checkpoint_segment(
         self,
@@ -1036,7 +1418,7 @@ class StudyStaleAsyncTests:
 
         assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
 
-    def test_run_stale_async_attempt_slot_budget_reports_evaluation_cost(
+    def test_run_stale_async_refills_by_slots_and_reports_logical_cost(
         self,
     ) -> None:
         problem = Problem(
@@ -1044,7 +1426,10 @@ class StudyStaleAsyncTests:
             objective=SquareObjective(),
         )
         optimizer = RollingStaleAsyncOptimizer(
-            proposals=(Proposal(candidate=4, proposal_id="p-1"),),
+            proposals=(
+                Proposal(candidate=4, proposal_id="p-1"),
+                Proposal(candidate=2, proposal_id="p-2"),
+            ),
         )
         evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
         study: StaleAsyncScalarStudy = Study(
@@ -1053,29 +1438,44 @@ class StudyStaleAsyncTests:
             evaluator=evaluator,
         )
 
-        report, _ = study.run(
-            max_evaluations=1,
+        report, final_state = study.run(
+            max_evaluations=2,
             batch_size=1,
             execution_model=STALE_ASYNC_EXECUTION_MODEL,
             count_evaluation_cost=False,
         )
 
+        assert final_state.ask_history == (1, 1)
+        assert tuple(
+            proposal.proposal_id for proposal in final_state.queued_proposals
+        ) == (
+            "spawn-p-1",
+            "spawn-p-2",
+        )
         assert tuple(record.proposal.proposal_id for record in report.records) == (
             "p-1",
+            "p-2",
         )
-        assert report.evaluation_count == 7
+        assert report.evaluation_count == 14
 
+    @pytest.mark.parametrize("evaluation_count", [1, 7])
     def test_run_stale_async_attempt_slot_budget_failure_reports_evaluation_cost(
         self,
+        evaluation_count: int,
     ) -> None:
         problem = Problem(
             space=IntegerSpace(low=0, high=10),
             objective=SquareObjective(),
         )
         optimizer = TellFailingStaleAsyncOptimizer(
-            proposals=(Proposal(candidate=2, proposal_id="p-1"),),
+            proposals=(
+                Proposal(candidate=2, proposal_id="p-1"),
+                Proposal(candidate=3, proposal_id="p-2"),
+            ),
         )
-        evaluator = BudgetExhaustingAttemptAsyncEvaluator(evaluation_count=7)
+        evaluator = BudgetExhaustingAttemptAsyncEvaluator(
+            evaluation_count=evaluation_count,
+        )
         study: StaleAsyncScalarStudy = Study(
             problem=problem,
             run_method=optimizer,
@@ -1084,8 +1484,8 @@ class StudyStaleAsyncTests:
 
         try:
             _ = study.run(
-                max_evaluations=1,
-                batch_size=1,
+                max_evaluations=2,
+                batch_size=2,
                 execution_model=STALE_ASYNC_EXECUTION_MODEL,
                 count_evaluation_cost=False,
             )
@@ -1098,8 +1498,44 @@ class StudyStaleAsyncTests:
 
         assert tuple(
             record.proposal.proposal_id for record in exception.partial_report.records
-        ) == ("p-1",)
-        assert exception.partial_report.evaluation_count == 7
+        ) == ("p-2",)
+        assert exception.partial_report.evaluation_count == evaluation_count
+        assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
+
+    def test_run_stale_async_cancels_pending_session_after_empty_refill(self) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = FailureRecordingBatchQueueOptimizer(
+            proposal_batches=[
+                (
+                    Proposal(candidate=2, proposal_id="p-1"),
+                    Proposal(candidate=3, proposal_id="p-2"),
+                ),
+                (),
+            ],
+        )
+        evaluator = CancellationRecordingSessionAsyncEvaluator()
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        with pytest.raises(
+            RunExecutionFailed, match="run_method returned no proposals"
+        ) as error:
+            _ = study.run(
+                max_evaluations=3,
+                batch_size=2,
+                execution_model=STALE_ASYNC_EXECUTION_MODEL,
+                count_evaluation_cost=False,
+            )
+
+        assert evaluator.opened_batch_sizes == (2,)
+        assert evaluator.cancelled_batch_ids == ("attempt-batch-0",)
+        assert error.value.partial_report.evaluation_count == 1
 
     def test_run_stale_async_materializes_payload_groups_before_feedback(self) -> None:
         problem = Problem(
