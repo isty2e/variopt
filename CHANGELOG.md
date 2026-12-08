@@ -20,6 +20,14 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- CSA samples covariance-guided mutations directly from the stabilized
+  eigendecomposition, avoiding spurious positive-semidefiniteness warnings on
+  ill-conditioned covariance matrices. Each sample uses the same stabilized
+  covariance and number of standard normal draws, but same-seed trajectories
+  can differ. Built-in proposal policies with covariance enabled now use
+  manifest component version 2, so a restore guard rejects their earlier
+  fingerprints. Continue an earlier run in its original software environment
+  when exact replay matters. Checkpoint payloads are unchanged.
 - When a built-in structured operator uses a different search space, CSA now
   checks parents against that space before applying the operator. Adaptive
   mutation also rejects children outside the optimizer's space before issuing

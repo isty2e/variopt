@@ -24,7 +24,7 @@ from ..scoring.model import (
     CSAScoreModel,
 )
 from .components import project_variation_operator
-from .nodes import builtin_component_node
+from .nodes import CSA_BUILTIN_COMPONENT_VERSION, builtin_component_node
 from .resolution import CSAComponentDescriptorResolver, CSAComponentPath
 
 CandidateT = TypeVar("CandidateT")
@@ -178,6 +178,11 @@ def project_proposal_policy(
 
     return builtin_component_node(
         identifier="variopt.csa.proposal-policy",
+        version=(
+            2
+            if policy.enabled and policy.numeric_covariance_strength > 0.0
+            else CSA_BUILTIN_COMPONENT_VERSION
+        ),
         configuration={
             "enabled": policy.enabled,
             "family_bias_strength": policy.family_bias_strength,

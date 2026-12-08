@@ -3,14 +3,30 @@
 from typing import cast
 
 import numpy as np
+import pytest
 
 from tests.numeric_support import approx_equal
-from variopt import IntegerSpace, Observation, Proposal, RealSpace, TupleSpace
-from variopt.algorithms.population.csa import CSAProposalPolicy
+from variopt import (
+    ArraySpace,
+    IntegerSpace,
+    Observation,
+    Proposal,
+    RealSpace,
+    TupleSpace,
+)
+from variopt.algorithms.population.csa import (
+    BoundedMutation,
+    CSAOptimizer,
+    CSAPerturbationSchedule,
+    CSAPerturbationSpec,
+    CSAProfile,
+    CSAProposalPolicy,
+)
 from variopt.algorithms.population.csa.banking.update.transition import (
     CSABankTransition,
 )
 from variopt.algorithms.population.csa.generation.proposal.covariance import (
+    sample_covariance_delta,
     sample_covariance_guided_candidate,
 )
 from variopt.algorithms.population.csa.generation.proposal.evidence import (
@@ -28,7 +44,174 @@ from variopt.algorithms.population.csa.generation.proposal.state import (
     ProposalAttribution,
     ProposalNumericSubspaceCovarianceStat,
 )
+from variopt.randomness import RandomStateSnapshot
 from variopt.spaces.projections import compile_homogeneous_numeric_subspace
+
+CovarianceRows = tuple[tuple[float, ...], ...]
+
+
+@pytest.mark.parametrize(
+    ("covariance", "ridge", "expected_covariance"),
+    [
+        (((4.0, -1.5), (-1.5, 2.0)), 0.25, ((4.25, -1.5), (-1.5, 2.25))),
+        (((4.0, -2.0), (-1.0, 2.0)), 0.0, ((4.0, -1.5), (-1.5, 2.0))),
+        (((4.0, 2.0), (2.0, 1.0)), 0.0, ((4.0, 2.0), (2.0, 1.0))),
+        (((1.0, 2.0), (2.0, 1.0)), 0.5, ((2.0, 1.5), (1.5, 2.0))),
+        (((1e8, 0.0), (0.0, 1e-6)), 0.0, ((1e8, 0.0), (0.0, 1e-6))),
+        (((0.0, 0.0), (0.0, 0.0)), 0.0, ((0.0, 0.0), (0.0, 0.0))),
+    ],
+    ids=[
+        "full-rank",
+        "asymmetric-estimate",
+        "rank-one",
+        "clipped-spectrum",
+        "ill-conditioned",
+        "zero",
+    ],
+)
+def test_covariance_draw_matches_stabilized_moments(
+    covariance: CovarianceRows,
+    ridge: float,
+    expected_covariance: CovarianceRows,
+) -> None:
+    mean = (0.5, -1.0)
+    stat = ProposalNumericSubspaceCovarianceStat(
+        leaf_paths=((0,), (1,)),
+        observation_count=1,
+        discounted_weight=1.0,
+        discounted_displacement_sum=mean,
+        discounted_outer_product_sum=tuple(
+            tuple(
+                value + mean[row] * mean[column] for column, value in enumerate(values)
+            )
+            for row, values in enumerate(covariance)
+        ),
+    )
+    state = CSAProposalState(policy=CSAProposalPolicy(numeric_covariance_ridge=ridge))
+    random_state = np.random.RandomState(78)
+    _ = random_state.standard_normal()
+    reference = RandomStateSnapshot.from_random_state(random_state).materialize()
+
+    standard_normals = reference.standard_normal(size=(3, 2))
+    draws = np.asarray(
+        [
+            sample_covariance_delta(
+                stat, proposal_state=state, random_state=random_state
+            )
+            for _ in range(3)
+        ],
+        dtype=np.float64,
+    )
+
+    # Recover the affine sample map without relying on eigenvector signs or order.
+    target = np.asarray(expected_covariance, dtype=np.float64)
+    marginal_scales = np.sqrt(target.diagonal())
+    scales = np.where(marginal_scales > 0.0, marginal_scales, 1.0)
+    design = np.column_stack((np.ones(3), standard_normals))
+    coefficients = np.linalg.solve(design, draws / scales)
+    linear_map = coefficients[1:]
+
+    np.testing.assert_allclose(coefficients[0] * scales, mean, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(
+        linear_map.T @ linear_map,
+        target / np.outer(scales, scales),
+        rtol=1e-8,
+        atol=1e-10,
+    )
+    assert RandomStateSnapshot.from_random_state(
+        random_state
+    ) == RandomStateSnapshot.from_random_state(reference)
+
+
+@pytest.mark.parametrize(
+    ("weight", "displacement_sum", "outer_product", "ridge", "message"),
+    [
+        (1e-300, 1e100, 1.0, 0.0, "mean and covariance must be finite"),
+        (1e-300, 0.0, 1e100, 0.0, "mean and covariance must be finite"),
+        (1.0, 0.0, 8e307, 1e308, "exceeds the float64 range"),
+    ],
+    ids=["nonfinite-mean", "nonfinite-covariance", "ridge-overflow"],
+)
+def test_covariance_draw_rejects_unrepresentable_moments_before_drawing(
+    weight: float,
+    displacement_sum: float,
+    outer_product: float,
+    ridge: float,
+    message: str,
+) -> None:
+    stat = ProposalNumericSubspaceCovarianceStat(
+        leaf_paths=((0,),),
+        observation_count=1,
+        discounted_weight=weight,
+        discounted_displacement_sum=(displacement_sum,),
+        discounted_outer_product_sum=((outer_product,),),
+    )
+    state = CSAProposalState(policy=CSAProposalPolicy(numeric_covariance_ridge=ridge))
+    random_state = np.random.RandomState(5)
+    before = RandomStateSnapshot.from_random_state(random_state)
+
+    with pytest.raises(ValueError, match=message):
+        _ = sample_covariance_delta(
+            stat, proposal_state=state, random_state=random_state
+        )
+
+    assert RandomStateSnapshot.from_random_state(random_state) == before
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_ill_conditioned_covariance_resumes_without_sampling_warnings() -> None:
+    space = ArraySpace(RealSpace(-65536.0, 65536.0), length=5)
+    optimizer = CSAOptimizer.from_space_defaults(
+        space=space,
+        bank_capacity=6,
+        random_state=5,
+        profile=CSAProfile(
+            seed_count=2,
+            cycle_limit=30,
+            proposal_policy=CSAProposalPolicy(
+                enabled=True,
+                numeric_covariance_strength=1.0,
+                numeric_covariance_min_observations=1,
+            ),
+        ),
+        perturbation_schedule=CSAPerturbationSchedule(
+            mutation_family=(CSAPerturbationSpec(BoundedMutation(space), count=2),),
+        ),
+    )
+
+    def observations_for(
+        proposals: tuple[Proposal[tuple[float, ...]], ...],
+    ) -> tuple[Observation[tuple[float, ...]], ...]:
+        observations: list[Observation[tuple[float, ...]]] = []
+        for proposal in proposals:
+            score = sum(value * value for value in proposal.candidate)
+            observations.append(
+                Observation(
+                    proposal=proposal,
+                    candidate=proposal.candidate,
+                    value=score,
+                    score=score,
+                ),
+            )
+        return tuple(observations)
+
+    state = optimizer.create_initial_state()
+    for _ in range(3):
+        proposals, pending = optimizer.ask(state, batch_size=6)
+        state = optimizer.tell(pending, observations_for(proposals))
+
+    assert state.proposal_state.numeric_covariance_stats
+    resumed = optimizer.state_from_dict(optimizer.state_to_dict(state))
+
+    for _ in range(5):
+        proposals, pending = optimizer.ask(state, batch_size=6)
+        resumed_proposals, resumed_pending = optimizer.ask(resumed, batch_size=6)
+        assert resumed_proposals == proposals
+
+        observations = observations_for(proposals)
+        state = optimizer.tell(pending, observations)
+        resumed = optimizer.tell(resumed_pending, observations)
+        assert resumed == state
 
 
 class NumericSubspaceDescriptorTests:
