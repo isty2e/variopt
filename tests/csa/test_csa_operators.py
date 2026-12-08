@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from math import inf, nan, nextafter
 from typing import Literal, TypeVar
 
 import numpy as np
@@ -220,6 +221,44 @@ class IntegerSquareObjective(Objective[int]):
 
 class OperatorTests:
     """Unit tests for built-in CSA operator behavior."""
+
+    @pytest.mark.parametrize("value", [nan, -inf, inf, 0.0, nextafter(1.0, inf)])
+    def test_fraction_operators_reject_out_of_range_values(self, value: float) -> None:
+        space = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+
+        with pytest.raises(ValueError, match="max_exchange_fraction"):
+            _ = UniformCrossover(space=space, max_exchange_fraction=value)
+        with pytest.raises(ValueError, match="max_exchange_fraction"):
+            _ = RandomResetMutation(space=space, max_exchange_fraction=value)
+        with pytest.raises(ValueError, match="max_perturbation_fraction"):
+            _ = BoundedMutation(space=space, max_perturbation_fraction=value)
+
+    @pytest.mark.parametrize("value", [nextafter(0.0, inf), 1.0])
+    def test_fraction_operator_accepts_valid_interval_edges(self, value: float) -> None:
+        space = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+        operator = UniformCrossover(space=space, max_exchange_fraction=value)
+
+        assert operator.max_exchange_fraction == value
+
+    @pytest.mark.parametrize(
+        "value", [nan, -inf, inf, nextafter(0.0, -inf), nextafter(1.0, inf)]
+    )
+    def test_de_operator_rejects_out_of_range_probability(self, value: float) -> None:
+        space = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+
+        with pytest.raises(ValueError, match="recombination_probability"):
+            _ = DifferentialEvolutionVariation(
+                space=space, recombination_probability=value
+            )
+
+    @pytest.mark.parametrize("value", [0.0, 1.0])
+    def test_de_operator_accepts_probability_endpoints(self, value: float) -> None:
+        space = ArraySpace(RealSpace(-1.0, 1.0), length=2)
+        operator = DifferentialEvolutionVariation(
+            space=space, recombination_probability=value
+        )
+
+        assert operator.recombination_probability == value
 
     def seed_for_exchange_count(
         self,

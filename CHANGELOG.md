@@ -20,6 +20,8 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- Built-in CSA variation operators reject `NaN` for fractions and
+  recombination probabilities at construction.
 - Stale-async runs with `count_evaluation_cost=False` count attempt slots at
   submission. Refills no longer exceed `max_evaluations` while earlier
   requests are still running. Reports continue to show logical evaluation cost.
