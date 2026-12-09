@@ -1,7 +1,7 @@
 """Shared helpers for study orchestration."""
 
-from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from typing import Generic, Protocol, TypeAlias, TypeGuard, runtime_checkable
 
@@ -255,6 +255,59 @@ def supports_resumable_attempt_batch_sessions(
 ]:
     """Return whether ``evaluator`` can resume native attempt-batch sessions."""
     return isinstance(evaluator, ResumableAttemptBatchSessionEvaluator)
+
+
+@contextmanager
+def cancel_batch_session_on_rejection(
+    batch_session: EvaluationBatchSession[CompletionT],
+) -> Iterator[None]:
+    """Cancel an evaluator batch if the Study cannot accept its handoff.
+
+    Parameters
+    ----------
+    batch_session : EvaluationBatchSession[CompletionT]
+        Active evaluator session not yet handed off to a Study session.
+
+    Yields
+    ------
+    None
+        Scope for validation and Study session construction. Once this scope
+        exits successfully, the caller owns cancellation.
+
+    Notes
+    -----
+    An ordinary backend cancellation error does not replace the rejection.
+    """
+    try:
+        yield
+    except BaseException:
+        with suppress(Exception):
+            batch_session.cancel()
+        raise
+
+
+def validate_batch_session_request_count(
+    batch_session: EvaluationBatchSession[CompletionT],
+    *,
+    request_count: int,
+) -> None:
+    """Check that an evaluator session covers the Study's request batch.
+
+    Parameters
+    ----------
+    batch_session : EvaluationBatchSession[CompletionT]
+        Session returned by the evaluator for the batch.
+    request_count : int
+        Number of requests the Study submitted or resumed.
+
+    Raises
+    ------
+    ValueError
+        If the evaluator handle reports a different count.
+    """
+    if batch_session.handle.request_count != request_count:
+        msg = "requests must align with batch_session.handle.request_count"
+        raise ValueError(msg)
 
 
 def build_evaluation_requests(

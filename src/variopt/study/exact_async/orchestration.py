@@ -12,11 +12,13 @@ from ..common import (
     StudyPayloadT,
     StudyRecordT,
     build_evaluation_requests,
+    cancel_batch_session_on_rejection,
     finalize_ordered_attempts,
     store_completion_group,
     supports_attempt_batch_sessions,
     supports_attempt_batches,
     supports_resumable_attempt_batch_sessions,
+    validate_batch_session_request_count,
 )
 from ..validation import require_resumable_async_evaluator
 from .artifacts import StudyExactAsyncStepResumeHandle
@@ -48,6 +50,13 @@ def evaluate_batch_exact_async(
     -------
     EvaluationAttemptBatch[CandidateT, StudyPayloadT]
         Dense attempt batch aligned with ``requests``.
+
+    Raises
+    ------
+    ValueError
+        If the opened session's request count does not match ``requests``.
+    TypeError
+        If the evaluator exposes neither session nor dense attempt evaluation.
     """
     if supports_attempt_batch_sessions(async_evaluator):
         attempt_session = async_evaluator.open_attempt_session(problem, requests)
@@ -57,18 +66,24 @@ def evaluate_batch_exact_async(
         msg = "exact_async evaluator must expose attempt-batch sessions"
         raise TypeError(msg)
 
-    ordered_attempts: list[EvaluationAttemptBatch[CandidateT, StudyPayloadT] | None] = [
-        None
-    ] * attempt_session.handle.request_count
+    request_count = len(requests)
+    with cancel_batch_session_on_rejection(attempt_session):
+        validate_batch_session_request_count(
+            attempt_session, request_count=request_count
+        )
+        ordered_attempts: list[
+            EvaluationAttemptBatch[CandidateT, StudyPayloadT] | None
+        ] = [None] * request_count
+
     completed_count = 0
     try:
-        while completed_count < attempt_session.handle.request_count:
+        while completed_count < request_count:
             attempt_completion_groups = tuple(attempt_session.wait())
             for attempt_completion_group in attempt_completion_groups:
                 completed_count += store_completion_group(
                     ordered_attempts,
                     attempt_completion_group,
-                    request_count=attempt_session.handle.request_count,
+                    request_count=request_count,
                 )
     except BaseException:
         attempt_session.cancel()
@@ -115,7 +130,8 @@ def open_exact_async_step_session(
     RuntimeError
         If the run method returns no proposals.
     ValueError
-        If the run method returns more proposals than requested.
+        If the run method returns more proposals than requested or the opened
+        session's request count does not match the submitted requests.
     TypeError
         If the evaluator does not return a resumable batch session.
     """
@@ -152,22 +168,18 @@ def open_exact_async_step_session(
         study.problem,
         requests,
     )
-    if not isinstance(batch_session, ResumableBatchSession):
-        try:
-            batch_session.cancel()
-        except Exception:  # noqa: BLE001, S110 - preserve the contract failure
-            # Cleanup is best-effort; preserve the validation failure below.
-            pass
-        msg = "resumable async evaluator returned a non-resumable batch session"
-        raise TypeError(msg)
+    with cancel_batch_session_on_rejection(batch_session):
+        if not isinstance(batch_session, ResumableBatchSession):
+            msg = "resumable async evaluator returned a non-resumable batch session"
+            raise TypeError(msg)
 
-    return StudyExactAsyncStepSession(
-        study=study,
-        requests=requests,
-        post_ask_state=post_ask_state,
-        batch_session=batch_session,
-        candidate_equal=study.problem.space.candidates_equal,
-    )
+        return StudyExactAsyncStepSession(
+            study=study,
+            requests=requests,
+            post_ask_state=post_ask_state,
+            batch_session=batch_session,
+            candidate_equal=study.problem.space.candidates_equal,
+        )
 
 
 def resume_exact_async_step_session(
@@ -207,7 +219,10 @@ def resume_exact_async_step_session(
     Raises
     ------
     TypeError
-        If the study is not using :class:`DirectKernel`.
+        If the study is not using :class:`DirectKernel` or the evaluator does
+        not expose resumable attempt-batch sessions.
+    ValueError
+        If the resumed session's request count does not match the saved batch.
     """
     require_resumable_async_evaluator(study)
     if not isinstance(study.kernel, DirectKernel):
@@ -226,11 +241,12 @@ def resume_exact_async_step_session(
     batch_session = study.evaluator.resume_attempt_session(
         handle.evaluator_handle,
     )
-    return StudyExactAsyncStepSession(
-        study=study,
-        requests=handle.requests,
-        post_ask_state=handle.post_ask_state,
-        batch_session=batch_session,
-        candidate_equal=study.problem.space.candidates_equal,
-        ordered_attempts=list(handle.ordered_attempts),
-    )
+    with cancel_batch_session_on_rejection(batch_session):
+        return StudyExactAsyncStepSession(
+            study=study,
+            requests=handle.requests,
+            post_ask_state=handle.post_ask_state,
+            batch_session=batch_session,
+            candidate_equal=study.problem.space.candidates_equal,
+            ordered_attempts=list(handle.ordered_attempts),
+        )

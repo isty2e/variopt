@@ -13,6 +13,7 @@ from tests.study_support import (
     FailingCandidateObjective,
     FailureRecordingBatchQueueOptimizer,
     FailureRecordingBatchQueueOptimizerState,
+    MiscountingAttemptSessionEvaluator,
     NonResumableSessionResumableAsyncEvaluator,
     OutcomeAwareBatchQueueOptimizer,
     OutOfOrderAsyncEvaluator,
@@ -735,6 +736,53 @@ class StudyExactAsyncTests:
             for observation in next_state.tell_history[0]
         ) == ("p-1", "p-2")
 
+    @pytest.mark.parametrize("request_count_delta", [-1, 1], ids=["short", "long"])
+    @pytest.mark.parametrize("cancel_raises", [False, True])
+    def test_exact_async_batch_rejects_mismatched_request_count_before_polling(
+        self,
+        request_count_delta: int,
+        cancel_raises: bool,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = ExactAsyncCapableBatchQueueOptimizer(
+            proposal_batches=[
+                (
+                    Proposal(candidate=4, proposal_id="p-1"),
+                    Proposal(candidate=2, proposal_id="p-2"),
+                ),
+            ],
+        )
+        evaluator = MiscountingAttemptSessionEvaluator(
+            miscount_open_index=0,
+            request_count_delta=request_count_delta,
+            cancel_raises=cancel_raises,
+        )
+        study = Study(problem=problem, run_method=optimizer, evaluator=evaluator)
+
+        def reject_poll(_handle: EvaluationBatchHandle) -> None:
+            pytest.fail("a session with the wrong request count must not be polled")
+
+        monkeypatch.setattr(evaluator, "poll_attempts", reject_poll)
+
+        with pytest.raises(
+            ValueError,
+            match="requests must align with batch_session.handle.request_count",
+        ):
+            _ = study.step(
+                optimizer.create_initial_state(),
+                batch_size=2,
+                execution_model=EXACT_ASYNC_EXECUTION_MODEL,
+            )
+
+        assert evaluator.cancelled_batch_ids == ("payload-attempt-batch-0",)
+        assert evaluator.pending_attempt_batch_ids == (
+            evaluator.cancelled_batch_ids if cancel_raises else ()
+        )
+
     def test_open_exact_async_step_session_rejects_non_resumable_async_evaluator(
         self,
     ) -> None:
@@ -779,6 +827,76 @@ class StudyExactAsyncTests:
                 batch_size=1,
             )
         assert evaluator.pending_attempt_batch_ids == ()
+
+    @pytest.mark.parametrize("cancel_raises", [False, True])
+    def test_open_exact_async_step_session_cancels_mismatched_request_count(
+        self,
+        cancel_raises: bool,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = ExactAsyncCapableBatchQueueOptimizer(
+            proposal_batches=[(Proposal(candidate=4, proposal_id="p-1"),)],
+        )
+        evaluator = MiscountingAttemptSessionEvaluator(
+            miscount_open_index=0,
+            cancel_raises=cancel_raises,
+        )
+        study = Study(problem=problem, run_method=optimizer, evaluator=evaluator)
+
+        with pytest.raises(
+            ValueError,
+            match="requests must align with batch_session.handle.request_count",
+        ):
+            _ = study.open_exact_async_step_session(optimizer.create_initial_state())
+
+        assert evaluator.cancelled_batch_ids == ("payload-attempt-batch-0",)
+        assert evaluator.pending_attempt_batch_ids == (
+            evaluator.cancelled_batch_ids if cancel_raises else ()
+        )
+
+    @pytest.mark.parametrize("cancel_raises", [False, True])
+    def test_resume_exact_async_step_session_cancels_mismatched_request_count(
+        self,
+        cancel_raises: bool,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        optimizer = ExactAsyncCapableBatchQueueOptimizer(
+            proposal_batches=[
+                (
+                    Proposal(candidate=4, proposal_id="p-1"),
+                    Proposal(candidate=2, proposal_id="p-2"),
+                ),
+            ],
+        )
+        evaluator = MiscountingAttemptSessionEvaluator(
+            miscount_resume=True,
+            cancel_raises=cancel_raises,
+        )
+        study = Study(problem=problem, run_method=optimizer, evaluator=evaluator)
+        session = study.open_exact_async_step_session(
+            optimizer.create_initial_state(),
+            batch_size=2,
+        )
+        _ = session.poll()
+        handle = session.suspend()
+
+        with pytest.raises(
+            ValueError,
+            match="requests must align with batch_session.handle.request_count",
+        ):
+            _ = study.resume_exact_async_step_session(handle)
+
+        assert evaluator.cancelled_batch_ids == (handle.evaluator_handle.batch_id,)
+        assert evaluator.pending_attempt_batch_ids == (
+            evaluator.cancelled_batch_ids if cancel_raises else ()
+        )
+        assert session.state().lifecycle == "suspended"
 
     def test_open_exact_async_step_session_rejects_non_direct_kernel(self) -> None:
         problem = Problem(

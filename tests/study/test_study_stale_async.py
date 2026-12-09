@@ -13,6 +13,7 @@ from tests.study_support import (
     FailingCandidateObjective,
     FailureRecordingBatchQueueOptimizer,
     FailureRecordingBatchQueueOptimizerState,
+    MiscountingAttemptSessionEvaluator,
     OutOfOrderAsyncEvaluator,
     PayloadResumableOutOfOrderAsyncEvaluator,
     RecordingKernel,
@@ -1501,6 +1502,66 @@ class StudyStaleAsyncTests:
         ) == ("p-2",)
         assert exception.partial_report.evaluation_count == evaluation_count
         assert evaluator.cancelled_batch_ids == ("budget-attempt-batch-0",)
+
+    @pytest.mark.parametrize("reject_refill", [False, True], ids=["initial", "refill"])
+    @pytest.mark.parametrize("cancel_raises", [False, True])
+    @pytest.mark.parametrize(
+        "count_evaluation_cost", [False, True], ids=["attempt-slots", "evaluation-cost"]
+    )
+    def test_run_stale_async_cancels_rejected_attempt_session(
+        self,
+        reject_refill: bool,
+        cancel_raises: bool,
+        count_evaluation_cost: bool,
+    ) -> None:
+        problem = Problem(
+            space=IntegerSpace(low=0, high=10),
+            objective=SquareObjective(),
+        )
+        first, second, third = (
+            Proposal(candidate=index, proposal_id=f"p-{index}") for index in range(1, 4)
+        )
+        optimizer = FailureRecordingBatchQueueOptimizer(
+            proposal_batches=[(first, second), (third,)],
+        )
+        rejected_index = int(reject_refill)
+        evaluator = MiscountingAttemptSessionEvaluator(
+            miscount_open_index=rejected_index,
+            cancel_raises=cancel_raises,
+        )
+        study: StaleAsyncFailureRecordingStudy = Study(
+            problem=problem,
+            run_method=optimizer,
+            evaluator=evaluator,
+        )
+
+        with pytest.raises(
+            RunExecutionFailed,
+            match="requests must align with batch_session.handle.request_count",
+        ) as error:
+            _ = study.run(
+                max_evaluations=3,
+                batch_size=2,
+                execution_model=STALE_ASYNC_EXECUTION_MODEL,
+                count_evaluation_cost=count_evaluation_cost,
+            )
+
+        rejected_id = f"payload-attempt-batch-{rejected_index}"
+        expected_cancelled = (rejected_id,)
+        if reject_refill:
+            expected_cancelled += ("payload-attempt-batch-0",)
+        assert isinstance(error.value.cause, ValueError)
+        assert evaluator.opened_batch_sizes == ((2, 1) if reject_refill else (2,))
+        assert evaluator.cancelled_batch_ids == expected_cancelled
+        assert evaluator.pending_attempt_batch_ids == (
+            (rejected_id,) if cancel_raises else ()
+        )
+        assert tuple(
+            record.proposal.proposal_id for record in error.value.partial_report.records
+        ) == (("p-2",) if reject_refill else ())
+        assert error.value.partial_report.evaluation_count == (
+            (2 if count_evaluation_cost else 0) + rejected_index
+        )
 
     def test_run_stale_async_cancels_pending_session_after_empty_refill(self) -> None:
         problem = Problem(

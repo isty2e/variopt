@@ -29,6 +29,7 @@ from ..common import (
     StudyRecordT,
     finalize_ordered_attempts,
     store_completion_group,
+    validate_batch_session_request_count,
 )
 from .artifacts import (
     StudyExactAsyncSessionLifecycle,
@@ -93,15 +94,17 @@ class StudyExactAsyncStepSession(
             Raised when the provided request or outcome counts do not align
             with the evaluator-owned batch handle.
         """
-        if len(self.requests) != self.batch_session.handle.request_count:
-            msg = "requests must align with batch_session.handle.request_count"
-            raise ValueError(msg)
+        request_count = len(self.requests)
+        validate_batch_session_request_count(
+            self.batch_session,
+            request_count=request_count,
+        )
 
         if len(self.ordered_attempts) == 0:
-            self.ordered_attempts = [None] * self.batch_session.handle.request_count
+            self.ordered_attempts = [None] * request_count
             return
 
-        if len(self.ordered_attempts) != self.batch_session.handle.request_count:
+        if len(self.ordered_attempts) != request_count:
             msg = "ordered_attempts must align with batch_session.handle.request_count"
             raise ValueError(msg)
 

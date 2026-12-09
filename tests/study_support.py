@@ -1,7 +1,7 @@
 """Shared test doubles and helper types for Study execution tests."""
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TypeGuard, TypeVar, final
 
 import numpy as np
@@ -1670,6 +1670,71 @@ class PayloadResumableOutOfOrderAsyncEvaluator(
                 ),
             ),
         )
+
+
+class MiscountingAttemptSessionEvaluator(PayloadResumableOutOfOrderAsyncEvaluator):
+    """Report a mismatched request count for a live opened or resumed batch."""
+
+    def __init__(
+        self,
+        *,
+        miscount_open_index: int | None = None,
+        miscount_resume: bool = False,
+        request_count_delta: int = 1,
+        cancel_raises: bool = False,
+    ) -> None:
+        super().__init__()
+        self._miscount_open_index = miscount_open_index
+        self._miscount_resume = miscount_resume
+        self._request_count_delta = request_count_delta
+        self._cancel_raises = cancel_raises
+        self._miscounted_batch_id: str | None = None
+        self.opened_batch_sizes: tuple[int, ...] = ()
+        self.cancelled_batch_ids: tuple[str, ...] = ()
+
+    @property
+    def pending_attempt_batch_ids(self) -> tuple[str, ...]:
+        """Return active batches that the evaluator has not drained or cancelled."""
+        return tuple(self._pending_attempt_groups)
+
+    @override
+    def submit_batch(
+        self,
+        problem: Problem[int, int, ObservationPayload],
+        requests: Sequence[EvaluationRequest[int]],
+    ) -> EvaluationBatchHandle:
+        handle = super().submit_batch(problem, requests)
+        open_index = len(self.opened_batch_sizes)
+        self.opened_batch_sizes += (len(requests),)
+
+        if open_index == self._miscount_open_index:
+            self._miscounted_batch_id = handle.batch_id
+            return replace(
+                handle,
+                request_count=handle.request_count + self._request_count_delta,
+            )
+        return handle
+
+    @override
+    def resume_attempt_session(
+        self,
+        handle: EvaluationBatchResumeHandle,
+    ) -> PayloadAttemptBatchSession:
+        if self._miscount_resume:
+            self._miscounted_batch_id = handle.batch_id
+            handle = replace(
+                handle,
+                request_count=handle.request_count + self._request_count_delta,
+            )
+        return super().resume_attempt_session(handle)
+
+    @override
+    def cancel(self, handle: EvaluationBatchHandle) -> None:
+        self.cancelled_batch_ids += (handle.batch_id,)
+        if self._cancel_raises and handle.batch_id == self._miscounted_batch_id:
+            msg = "forced cancellation failure for rejected batch"
+            raise RuntimeError(msg)
+        super().cancel(handle)
 
 
 @dataclass(slots=True)

@@ -38,8 +38,10 @@ from .common import (
     StudyPayloadT,
     StudyRecordT,
     build_evaluation_requests,
+    cancel_batch_session_on_rejection,
     ledger_evaluation_count,
     supports_attempt_batch_sessions,
+    validate_batch_session_request_count,
 )
 from .validation import require_async_evaluator, validate_execution_request
 
@@ -128,9 +130,10 @@ class StaleAsyncActiveBatchSession(Generic[CandidateT, StudyPayloadT]):
 
     def __post_init__(self) -> None:
         """Reject inconsistent active-session payloads."""
-        if len(self.requests) != self.batch_session.handle.request_count:
-            msg = "requests must align with batch_session.handle.request_count"
-            raise ValueError(msg)
+        validate_batch_session_request_count(
+            self.batch_session,
+            request_count=len(self.requests),
+        )
 
     def poll_completed_groups(
         self,
@@ -233,8 +236,11 @@ def open_stale_async_batch_session(
     ------
     RuntimeError
         If ``run_method_ask`` returns no proposals.
+    TypeError
+        If the evaluator does not expose attempt-batch sessions.
     ValueError
-        If ``batch_size`` is invalid or ``run_method_ask`` overproduces.
+        If ``batch_size`` is invalid, ``run_method_ask`` overproduces, or the
+        opened session's request count does not match the submitted requests.
     EvaluationBudgetExhausted
         If the actual requests do not fit the remaining budget.
     """
@@ -265,17 +271,16 @@ def open_stale_async_batch_session(
     )
     evaluation_budget.consume(len(requests))
 
-    return (
-        StaleAsyncActiveBatchSession(
-            requests=requests,
-            batch_session=async_evaluator.open_attempt_session(
-                problem,
-                requests,
+    batch_session = async_evaluator.open_attempt_session(problem, requests)
+    with cancel_batch_session_on_rejection(batch_session):
+        return (
+            StaleAsyncActiveBatchSession(
+                requests=requests,
+                batch_session=batch_session,
+                candidate_equal=problem.space.candidates_equal,
             ),
-            candidate_equal=problem.space.candidates_equal,
-        ),
-        next_state,
-    )
+            next_state,
+        )
 
 
 def _validate_stale_async_run_request(
