@@ -1,6 +1,7 @@
 """Tests for exact-async Study execution."""
 
 from collections.abc import Sequence
+from sys import maxsize
 from typing import TypeAlias
 
 import pytest
@@ -736,11 +737,15 @@ class StudyExactAsyncTests:
             for observation in next_state.tell_history[0]
         ) == ("p-1", "p-2")
 
-    @pytest.mark.parametrize("request_count_delta", [-1, 1], ids=["short", "long"])
+    @pytest.mark.parametrize(
+        "reported_request_count",
+        [1, 3, maxsize + 1],
+        ids=["short", "long", "unallocatable"],
+    )
     @pytest.mark.parametrize("cancel_raises", [False, True])
     def test_exact_async_batch_rejects_mismatched_request_count_before_polling(
         self,
-        request_count_delta: int,
+        reported_request_count: int,
         cancel_raises: bool,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
@@ -748,17 +753,14 @@ class StudyExactAsyncTests:
             space=IntegerSpace(low=0, high=10),
             objective=SquareObjective(),
         )
-        optimizer = ExactAsyncCapableBatchQueueOptimizer(
-            proposal_batches=[
-                (
-                    Proposal(candidate=4, proposal_id="p-1"),
-                    Proposal(candidate=2, proposal_id="p-2"),
-                ),
-            ],
+        proposals = (
+            Proposal(candidate=4, proposal_id="p-1"),
+            Proposal(candidate=2, proposal_id="p-2"),
         )
+        optimizer = ExactAsyncCapableBatchQueueOptimizer(proposal_batches=[proposals])
         evaluator = MiscountingAttemptSessionEvaluator(
             miscount_open_index=0,
-            request_count_delta=request_count_delta,
+            request_count_delta=reported_request_count - len(proposals),
             cancel_raises=cancel_raises,
         )
         study = Study(problem=problem, run_method=optimizer, evaluator=evaluator)
@@ -774,7 +776,7 @@ class StudyExactAsyncTests:
         ):
             _ = study.step(
                 optimizer.create_initial_state(),
-                batch_size=2,
+                batch_size=len(proposals),
                 execution_model=EXACT_ASYNC_EXECUTION_MODEL,
             )
 
