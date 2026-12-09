@@ -20,6 +20,10 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- `Study` checks the request count of async evaluator sessions before collecting
+  results or returning a resumable step session. When validation rejects a
+  session, it attempts to cancel it without hiding the original error if the
+  evaluator's cleanup fails.
 - `MixtureVariation` rejects non-finite weights at construction and never
   selects a zero-weight operator. It compares draws against exact cumulative
   weight ratios, including when the float sum would overflow or the weights
