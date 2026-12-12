@@ -1024,29 +1024,26 @@ def _compile_array_geometry(
     if not is_exact_builtin_geometry_space(element_space):
         return None
     if isinstance(element_space, RealSpace):
-        child_geometry = _compile_real_geometry(
+        return _compile_real_geometry(
             element_space,
             builder,
             count=space.length,
             sequence=True,
         )
-        return child_geometry
     if isinstance(element_space, IntegerSpace):
-        child_geometry = _compile_integer_geometry(
+        return _compile_integer_geometry(
             element_space,
             builder,
             count=space.length,
             sequence=True,
         )
-        return child_geometry
     if isinstance(element_space, CategoricalSpace):
-        child_geometry = _compile_categorical_geometry(
+        return _compile_categorical_geometry(
             element_space,
             builder,
             count=space.length,
             sequence=True,
         )
-        return child_geometry
 
     child_geometries = _compile_child_geometries(
         tuple(element_space for _index in range(space.length)),

@@ -176,9 +176,9 @@ class TupleSpaceGeometry:
         categorical_child_geometries = self.categorical_child_geometries
         if categorical_child_geometries is not None:
             mismatch_count = 0.0
-            for index, child_geometry in enumerate(categorical_child_geometries):
+            for index, categorical_child in enumerate(categorical_child_geometries):
                 mismatch_count += (
-                    child_geometry.squared_distance_for_validated_candidates(
+                    categorical_child.squared_distance_for_validated_candidates(
                         left[index],
                         right[index],
                     )
@@ -368,11 +368,11 @@ class RecordSpaceGeometry:
         categorical_field_geometries = self.categorical_field_geometries
         if categorical_field_geometries is not None:
             mismatch_count = 0.0
-            for index, (_name, child_geometry) in enumerate(
+            for index, (_name, categorical_field) in enumerate(
                 categorical_field_geometries
             ):
                 mismatch_count += (
-                    child_geometry.squared_distance_for_validated_candidates(
+                    categorical_field.squared_distance_for_validated_candidates(
                         left_entries[index][1],
                         right_entries[index][1],
                     )
