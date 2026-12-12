@@ -645,6 +645,47 @@ class SearchSpaceTests:
         assert candidate == (1, 2, 3)
         space.validate(candidate)
 
+    def test_typed_arrays_as_tuple_and_record_children(self) -> None:
+        items = ArraySpace(IntegerSpace(0, 4), length=2)
+        orders = ArraySpace(PermutationSpace(3), length=1)
+        pair = TupleSpace(items, orders)
+        record = RecordSpace(items=items, orders=orders)
+
+        values: tuple[int, ...] = items.normalize([1, 2])
+        candidate = pair.normalize([values, [[2, 0, 1]]])
+        named = record.normalize({"items": values, "orders": [[2, 0, 1]]})
+        assert pair.replace_leaf_values(candidate, {(0, 1): 3}) == (
+            (1, 3),
+            ((2, 0, 1),),
+        )
+        changed = record.replace_leaf_values(named, {("items", 1): 3})
+        assert changed["items"] == (1, 3)
+        assert changed["orders"] == named["orders"]
+
+        sampled = pair.sample(normalize_random_state(42))
+        named_sample = record.sample(normalize_random_state(42))
+        pair.validate(sampled)
+        record.validate(named_sample)
+        assert sampled == (named_sample["items"], named_sample["orders"])
+
+    def test_typed_array_children_enforce_length_and_element_type(self) -> None:
+        items = ArraySpace(IntegerSpace(0, 4), length=2)
+        pair = TupleSpace(IntegerSpace(0, 10), items)
+        record = RecordSpace(items=items)
+
+        with pytest.raises(ValueError, match="array candidate length"):
+            _ = pair.normalize([1, [2]])
+        with pytest.raises(TypeError, match="canonical int"):
+            pair.validate((1, (2, True)))
+        with pytest.raises(ValueError, match="array candidate length"):
+            record.validate(RecordCandidate(entries=(("items", (2,)),)))
+        with pytest.raises(TypeError, match="integer candidate"):
+            _ = record.normalize({"items": [1, 2.0]})
+
+        named = record.normalize({"items": [1, 2]})
+        with pytest.raises(TypeError, match="canonical integer"):
+            _ = record.replace_leaf_values(named, {("items", 0): 1.0})
+
     def test_array_space_rejects_non_integer_length(self) -> None:
         with pytest.raises(TypeError):
             _ = ArraySpace(IntegerSpace(0, 9), length=cast(int, True))

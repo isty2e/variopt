@@ -1,9 +1,10 @@
 """Composite child-space adapters and replacement routing helpers."""
 
 from collections.abc import Mapping, Sequence
-from typing import Protocol, TypeAlias, TypeGuard
+from typing import Protocol, TypeAlias, TypeGuard, TypeVar
 
 import numpy as np
+from typing_extensions import Never
 
 from ..permutation import PermutationSpace
 from ..scalar import CategoricalSpace, IntegerSpace, RealSpace
@@ -11,27 +12,24 @@ from ..structured import LeafPath, StructuredLeafSpace
 from ..types import SpaceBoundaryValue, SpaceCandidateValue, SpaceScalarValue
 from .records import RecordCandidate
 
+ElementInputT_contra = TypeVar("ElementInputT_contra", contravariant=True)
+ElementCandidateT_contra = TypeVar(
+    "ElementCandidateT_contra", bound=SpaceCandidateValue, contravariant=True
+)
 
-class CompositeSequenceSpace(Protocol):
-    """Protocol for tuple- or array-shaped composite child spaces.
 
-    Notes
-    -----
-    This protocol captures the operations that heterogeneous composite adapters
-    need from sequence-shaped child spaces. Concrete implementations are
-    typically :class:`variopt.spaces.composites.TupleSpace` or
-    :class:`variopt.spaces.composites.ArraySpace`.
-    """
+class _SequenceChild(Protocol[ElementInputT_contra, ElementCandidateT_contra]):
+    """Sequence operations with child-specific inputs and structured outputs."""
 
     def normalize(
         self,
-        raw_candidate: Sequence[SpaceBoundaryValue],
+        raw_candidate: Sequence[ElementInputT_contra],
     ) -> tuple[SpaceCandidateValue, ...]:
         """Normalize one raw sequence-shaped child candidate.
 
         Parameters
         ----------
-        raw_candidate : Sequence[SpaceBoundaryValue]
+        raw_candidate : Sequence[ElementInputT_contra]
             Raw child candidate supplied through a composite boundary. Elements
             may still be boundary values instead of canonical candidate values.
 
@@ -42,12 +40,12 @@ class CompositeSequenceSpace(Protocol):
         """
         ...
 
-    def validate(self, candidate: tuple[SpaceCandidateValue, ...]) -> None:
+    def validate(self, candidate: tuple[ElementCandidateT_contra, ...]) -> None:
         """Validate one canonical sequence-shaped child candidate.
 
         Parameters
         ----------
-        candidate : tuple[SpaceCandidateValue, ...]
+        candidate : tuple[ElementCandidateT_contra, ...]
             Canonical child candidate to validate.
 
         Raises
@@ -62,8 +60,8 @@ class CompositeSequenceSpace(Protocol):
 
     def candidates_equal(
         self,
-        left_candidate: tuple[SpaceCandidateValue, ...],
-        right_candidate: tuple[SpaceCandidateValue, ...],
+        left_candidate: tuple[ElementCandidateT_contra, ...],
+        right_candidate: tuple[ElementCandidateT_contra, ...],
     ) -> bool:
         """Return whether two canonical sequence candidates denote one point."""
         ...
@@ -113,14 +111,14 @@ class CompositeSequenceSpace(Protocol):
 
     def leaf_value_at_path(
         self,
-        candidate: tuple[SpaceCandidateValue, ...],
+        candidate: tuple[ElementCandidateT_contra, ...],
         path: LeafPath,
     ) -> SpaceCandidateValue:
         """Return the leaf value stored at one path.
 
         Parameters
         ----------
-        candidate : tuple[SpaceCandidateValue, ...]
+        candidate : tuple[ElementCandidateT_contra, ...]
             Canonical child candidate to inspect.
         path : LeafPath
             Child-relative leaf path to read.
@@ -134,14 +132,14 @@ class CompositeSequenceSpace(Protocol):
 
     def replace_leaf_values(
         self,
-        candidate: tuple[SpaceCandidateValue, ...],
+        candidate: tuple[ElementCandidateT_contra, ...],
         replacements: Mapping[LeafPath, SpaceCandidateValue],
     ) -> tuple[SpaceCandidateValue, ...]:
         """Return one candidate with leaf replacements applied.
 
         Parameters
         ----------
-        candidate : tuple[SpaceCandidateValue, ...]
+        candidate : tuple[ElementCandidateT_contra, ...]
             Canonical child candidate to update.
         replacements : Mapping[LeafPath, SpaceCandidateValue]
             Leaf-relative replacement mapping keyed by child-relative paths.
@@ -151,6 +149,30 @@ class CompositeSequenceSpace(Protocol):
         tuple[SpaceCandidateValue, ...]
             Updated canonical child candidate.
         """
+        ...
+
+
+class CompositeSequenceSpace(
+    _SequenceChild[SpaceBoundaryValue, SpaceCandidateValue], Protocol
+):
+    """Sequence operations at the heterogeneous candidate boundary."""
+
+
+class CompositeArraySpace(_SequenceChild[Never, Never], Protocol):
+    """A homogeneous child whose element types are private to the array.
+
+    A parent can sample the array and inspect its paths. It cannot supply
+    arbitrary elements through this view; the array checks them at dispatch.
+    """
+
+    @property
+    def element_space(self) -> StructuredLeafSpace:
+        """Return the space shared by all array positions."""
+        ...
+
+    @property
+    def length(self) -> int:
+        """Return the fixed number of array positions."""
         ...
 
 
@@ -401,7 +423,9 @@ CategoricalScalarSpace: TypeAlias = CategoricalSpace[SpaceScalarValue]
 CompositeLeafChildSpace: TypeAlias = (
     RealSpace | IntegerSpace | CategoricalScalarSpace | PermutationSpace
 )
-CompositeNestedChildSpace: TypeAlias = CompositeSequenceSpace | CompositeRecordSpace
+CompositeNestedChildSpace: TypeAlias = (
+    CompositeSequenceSpace | CompositeArraySpace | CompositeRecordSpace
+)
 CompositeChildSpace: TypeAlias = CompositeLeafChildSpace | CompositeNestedChildSpace
 
 
@@ -441,21 +465,13 @@ def is_record_composite_space(
     return hasattr(space, "fields")
 
 
-def is_sequence_composite_space(
+def _uses_sequence_dispatch(
     space: CompositeChildSpace,
 ) -> TypeGuard[CompositeSequenceSpace]:
-    """Return whether one composite child space is tuple- or array-shaped.
+    """Select the sequence calling convention inside the composite adapters.
 
-    Parameters
-    ----------
-    space : CompositeChildSpace
-        Child space to classify.
-
-    Returns
-    -------
-    TypeGuard[CompositeSequenceSpace]
-        ``True`` when ``space`` exposes the sequence-shaped composite
-        protocol.
+    The adapter checks the outer container. The child checks length and
+    elements, unless the parent already validated the candidate for traversal.
     """
     return hasattr(space, "child_spaces") or hasattr(space, "element_space")
 
@@ -480,32 +496,6 @@ def require_record_composite_space(space: CompositeChildSpace) -> CompositeRecor
     """
     if not is_record_composite_space(space):
         msg = "expected a record-shaped composite child space"
-        raise TypeError(msg)
-    return space
-
-
-def require_sequence_composite_space(
-    space: CompositeChildSpace,
-) -> CompositeSequenceSpace:
-    """Return one sequence-shaped composite child space or raise.
-
-    Parameters
-    ----------
-    space : CompositeChildSpace
-        Child space to validate.
-
-    Returns
-    -------
-    CompositeSequenceSpace
-        Sequence-shaped composite child space.
-
-    Raises
-    ------
-    TypeError
-        If ``space`` is not sequence-shaped.
-    """
-    if not is_sequence_composite_space(space):
-        msg = "expected a sequence-shaped composite child space"
         raise TypeError(msg)
     return space
 
@@ -943,10 +933,8 @@ def normalize_child_space(
             require_record_boundary_value(raw_candidate),
         )
 
-    if is_sequence_composite_space(space):
-        return require_sequence_composite_space(space).normalize(
-            require_sequence_boundary_value(raw_candidate),
-        )
+    if _uses_sequence_dispatch(space):
+        return space.normalize(require_sequence_boundary_value(raw_candidate))
 
     msg = "unsupported composite child space"
     raise TypeError(msg)
@@ -995,10 +983,8 @@ def validate_child_space(
         )
         return
 
-    if is_sequence_composite_space(space):
-        require_sequence_composite_space(space).validate(
-            require_sequence_candidate(candidate),
-        )
+    if _uses_sequence_dispatch(space):
+        space.validate(require_sequence_candidate(candidate))
         return
 
     msg = "unsupported composite child space"
@@ -1063,8 +1049,8 @@ def child_candidates_equal(
             require_record_candidate(right_candidate),
         )
 
-    if is_sequence_composite_space(space):
-        return require_sequence_composite_space(space).candidates_equal(
+    if _uses_sequence_dispatch(space):
+        return space.candidates_equal(
             require_sequence_candidate(left_candidate),
             require_sequence_candidate(right_candidate),
         )
@@ -1106,8 +1092,8 @@ def sample_child_space(
     if is_record_composite_space(space):
         return require_record_composite_space(space).sample(random_state)
 
-    if is_sequence_composite_space(space):
-        return require_sequence_composite_space(space).sample(random_state)
+    if _uses_sequence_dispatch(space):
+        return space.sample(random_state)
 
     msg = "unsupported composite child space"
     raise TypeError(msg)
@@ -1160,11 +1146,8 @@ def leaf_value_at_child_space(
             path,
         )
 
-    if is_sequence_composite_space(space):
-        return require_sequence_composite_space(space).leaf_value_at_path(
-            require_sequence_candidate(candidate),
-            path,
-        )
+    if _uses_sequence_dispatch(space):
+        return space.leaf_value_at_path(require_sequence_candidate(candidate), path)
 
     msg = "unsupported composite child space"
     raise TypeError(msg)
@@ -1231,15 +1214,11 @@ def leaf_value_at_validated_child_space(
             )
         return record_space.leaf_value_at_path(record_candidate, path)
 
-    if is_sequence_composite_space(space):
-        sequence_space = require_sequence_composite_space(space)
+    if _uses_sequence_dispatch(space):
         sequence_candidate = require_sequence_candidate(candidate)
-        if is_validated_sequence_composite_space(sequence_space):
-            return sequence_space.leaf_value_at_validated_path(
-                sequence_candidate,
-                path,
-            )
-        return sequence_space.leaf_value_at_path(sequence_candidate, path)
+        if is_validated_sequence_composite_space(space):
+            return space.leaf_value_at_validated_path(sequence_candidate, path)
+        return space.leaf_value_at_path(sequence_candidate, path)
 
     msg = "unsupported composite child space"
     raise TypeError(msg)
@@ -1300,8 +1279,8 @@ def replace_leaf_values_in_child_space(
             replacements,
         )
 
-    if is_sequence_composite_space(space):
-        return require_sequence_composite_space(space).replace_leaf_values(
+    if _uses_sequence_dispatch(space):
+        return space.replace_leaf_values(
             require_sequence_candidate(candidate),
             replacements,
         )
@@ -1372,15 +1351,14 @@ def replace_leaf_values_in_validated_child_space(
             )
         return record_space.replace_leaf_values(record_candidate, replacements)
 
-    if is_sequence_composite_space(space):
-        sequence_space = require_sequence_composite_space(space)
+    if _uses_sequence_dispatch(space):
         sequence_candidate = require_sequence_candidate(candidate)
-        if is_validated_sequence_composite_space(sequence_space):
-            return sequence_space.replace_leaf_values_in_validated_candidate(
+        if is_validated_sequence_composite_space(space):
+            return space.replace_leaf_values_in_validated_candidate(
                 sequence_candidate,
                 replacements,
             )
-        return sequence_space.replace_leaf_values(sequence_candidate, replacements)
+        return space.replace_leaf_values(sequence_candidate, replacements)
 
     msg = "unsupported composite child space"
     raise TypeError(msg)

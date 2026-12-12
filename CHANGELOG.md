@@ -20,6 +20,8 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- Type checkers now accept an `ArraySpace` such as `ArraySpace[int, int]`
+  as a child of `TupleSpace` or `RecordSpace`.
 - With `stop_at_checkpoint_boundary=True`, `Study.run()` and `Study.optimize()`
   no longer stop during a CSA reference-bank refresh. Previously they could
   return a state that `CSAOptimizer.state_to_dict()` rejected.
