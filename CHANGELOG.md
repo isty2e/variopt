@@ -20,6 +20,9 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- With `stop_at_checkpoint_boundary=True`, `Study.run()` and `Study.optimize()`
+  no longer stop during a CSA reference-bank refresh. Previously they could
+  return a state that `CSAOptimizer.state_to_dict()` rejected.
 - `CSAOptimizer.from_space_defaults()` and `derive_csa_defaults()` now preserve
   permutations nested in records, tuples, and arrays. Both presets select
   each ordering as a unit. Editing positions independently could produce

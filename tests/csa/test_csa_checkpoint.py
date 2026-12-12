@@ -168,11 +168,27 @@ def _advance_to_safe_boundary(
         observations = _evaluate_proposals(proposals)
         next_state = optimizer.tell(next_state, observations)
         trace.append((proposals, observations))
-        if (
-            next_state.pending_proposals.is_empty
-            and not next_state.generation_state.is_active
-        ):
+        if optimizer.is_checkpoint_safe_state(next_state):
             return tuple(trace), next_state
+
+
+def _build_refresh_study() -> tuple[
+    Study[int, int, CSAEngineState[int], ObservationPayload, Observation[int]],
+    CSAOptimizer[int, int],
+]:
+    space = IntegerSpace(0, 1)
+    optimizer = CSAOptimizer.from_space_defaults(
+        space=space,
+        bank_capacity=6,
+        profile=CSAProfile(seed_count=1, cycle_limit=0),
+        random_state=23,
+    )
+    study = Study(
+        problem=Problem(space=space, objective=lambda candidate: 0.0),
+        run_method=optimizer,
+        evaluator=SequentialEvaluator[int, int](),
+    )
+    return study, optimizer
 
 
 def build_populated_engine_state() -> CSAEngineState[int]:
@@ -1080,19 +1096,24 @@ class CSAEngineCheckpointTests:
 
         with pytest.raises(ValueError, match="reference refresh"):
             _ = state.to_dict(candidate_to_dict=_int_candidate_to_dict)
+        with pytest.raises(ValueError, match="reference refresh"):
+            _ = state.banking_state.to_dict(candidate_to_dict=_int_candidate_to_dict)
 
     def test_rejects_checkpoint_when_pending_attributions_exist(self) -> None:
+        _, optimizer = _build_refresh_study()
+        initial = optimizer.create_initial_state()
         state = replace(
-            build_populated_engine_state(),
-            proposal_state=build_populated_engine_state().proposal_state.register_pending_attribution(
-                ProposalAttribution(
-                    proposal_id="csa-20",
-                ),
+            initial,
+            proposal_state=initial.proposal_state.register_pending_attribution(
+                ProposalAttribution(proposal_id="csa-0"),
             ),
         )
 
+        assert not optimizer.is_checkpoint_safe_state(state)
         with pytest.raises(ValueError, match="pending attribution"):
             _ = state.to_dict(candidate_to_dict=_int_candidate_to_dict)
+        with pytest.raises(ValueError, match="pending attribution"):
+            _ = state.proposal_state.to_dict()
 
 
 class CSAOptimizerCheckpointTests:
@@ -1261,6 +1282,59 @@ class CSAOptimizerCheckpointTests:
         snapshot = optimizer.state_to_dict(safe_state)
         restored_state = optimizer.state_from_dict(snapshot)
         assert optimizer.state_to_dict(restored_state) == snapshot
+
+    @pytest.mark.parametrize("collected", [0, 1, 5])
+    def test_checkpoint_rejects_unfinished_reference_refresh(
+        self, collected: int
+    ) -> None:
+        study, optimizer = _build_refresh_study()
+        _, start = study.run(max_evaluations=6)
+        _, state = study.run(max_evaluations=7 + collected, initial_state=start)
+
+        refresh = state.banking_state.refresh_state
+        assert refresh is not None and len(refresh.pool_entries) == collected
+        assert state.pending_proposals.is_empty
+        assert not state.generation_state.is_active
+        assert not optimizer.is_checkpoint_safe_state(state)
+        with pytest.raises(ValueError, match="reference refresh"):
+            optimizer.state_to_dict(state)
+
+    @pytest.mark.parametrize("optimize", [False, True], ids=["run", "optimize"])
+    def test_checkpoint_waits_for_reference_refresh_or_rolls_back(
+        self, optimize: bool
+    ) -> None:
+        study, optimizer = _build_refresh_study()
+        _, start = study.run(max_evaluations=6)
+        execute = study.optimize if optimize else study.run
+
+        # The first seven children trigger a refresh that needs six more samples.
+        rolled_back, previous = execute(
+            max_evaluations=12, initial_state=start, stop_at_checkpoint_boundary=True
+        )
+        assert rolled_back.evaluation_count == 0
+        assert previous == start
+
+        expected, uninterrupted = execute(max_evaluations=13, initial_state=start)
+        report, checkpoint = execute(
+            max_evaluations=35, initial_state=start, stop_at_checkpoint_boundary=True
+        )
+        assert report == expected
+        assert checkpoint == uninterrupted
+        assert optimizer.is_checkpoint_safe_state(checkpoint)
+
+        snapshot = json.dumps(optimizer.state_to_dict(checkpoint), allow_nan=False)
+        restored = optimizer.state_from_dict(json.loads(snapshot))
+
+        assert optimizer.ask(restored, batch_size=2) == optimizer.ask(
+            uninterrupted, batch_size=2
+        )
+        resumed_report, resumed = execute(max_evaluations=13, initial_state=restored)
+        next_report, continued = execute(
+            max_evaluations=13, initial_state=uninterrupted
+        )
+        assert resumed_report == next_report
+        assert resumed.random_state == continued.random_state
+        assert resumed == continued
 
     def test_structured_local_search_checkpoint_resume_matches_continuation(
         self,

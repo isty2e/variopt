@@ -48,14 +48,16 @@ result, state = study.optimize(
 checkpoint = optimizer.state_to_dict(state)
 ```
 
-`stop_at_checkpoint_boundary=True` returns a state between CSA generation
-batches. Calling `state_to_dict()` on an active partial generation raises
-`ValueError` rather than serializing incomplete optimizer memory.
+`stop_at_checkpoint_boundary=True` waits for the current generation and any
+reference-bank refresh it triggers to finish. Calling `state_to_dict()` during
+either operation raises `ValueError`.
 
-If logical evaluation cost exhausts the hard budget inside an unsafe segment,
-the study returns the latest checkpoint-safe report and state instead of
-assimilating the over-budget attempts. If no safe snapshot exists,
-`EvaluationBudgetExhausted` is still raised.
+If the budget runs out first, the study returns the latest safe state and the
+report up to that point. The report can be empty if the only safe state was
+the one you started from. Evaluations after that point still used budget.
+If the run starts in an unsafe state and never reaches a safe one, it raises
+`RuntimeError` on budget exhaustion or propagates `EvaluationBudgetExhausted`
+if an evaluation would exceed the hard budget.
 
 ## Write the checkpoint atomically
 

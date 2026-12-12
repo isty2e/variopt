@@ -194,6 +194,18 @@ class CSAEngineState(FrozenGenericSlotsCompat, Generic[CandidateT]):
             msg = "proposal_index must be non-negative"
             raise ValueError(msg)
 
+    @property
+    def checkpoint_blocker(self) -> str | None:
+        """Return the first reason a checkpoint would lose in-flight work, if any."""
+        if not self.pending_proposals.is_empty:
+            return "CSA checkpoints require the pending proposal registry to be empty"
+        if self.generation_state.is_active:
+            return "CSA checkpoints require generation runtime to be idle"
+
+        if (blocker := self.banking_state.checkpoint_blocker) is not None:
+            return blocker
+        return self.proposal_state.checkpoint_blocker
+
     def to_dict(
         self,
         *,
@@ -219,12 +231,8 @@ class CSAEngineState(FrozenGenericSlotsCompat, Generic[CandidateT]):
         ValueError
             If the engine is not at a safe checkpoint boundary.
         """
-        if not self.pending_proposals.is_empty:
-            msg = "CSA checkpoints require the pending proposal registry to be empty"
-            raise ValueError(msg)
-        if self.generation_state.is_active:
-            msg = "CSA checkpoints require generation runtime to be idle"
-            raise ValueError(msg)
+        if (blocker := self.checkpoint_blocker) is not None:
+            raise ValueError(blocker)
 
         return {
             "format": _CSA_ENGINE_STATE_FORMAT,

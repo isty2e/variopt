@@ -136,6 +136,15 @@ class CSAProposalState:
         """
         return cls(policy=policy)
 
+    @property
+    def checkpoint_blocker(self) -> str | None:
+        """Return why proposal adaptation cannot be saved, or ``None`` if idle."""
+        if self.pending_attributions:
+            return (
+                "proposal-state checkpoints require an empty pending attribution queue"
+            )
+        return None
+
     def to_dict(self) -> JSONDict:
         """Return a JSON-safe mapping for the proposal state.
 
@@ -149,11 +158,8 @@ class CSAProposalState:
         ValueError
             If pending proposal attributions are still present.
         """
-        if self.pending_attributions:
-            msg = (
-                "proposal-state checkpoints require an empty pending attribution queue"
-            )
-            raise ValueError(msg)
+        if (blocker := self.checkpoint_blocker) is not None:
+            raise ValueError(blocker)
 
         return {
             "pending_attributions": [],
