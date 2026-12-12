@@ -15,6 +15,7 @@ from ..operators import (
     RandomResetMutation,
     UniformCrossover,
 )
+from ..operators.grouped import GroupedVariation
 from .nodes import builtin_component_node
 from .resolution import CSAComponentDescriptorResolver, CSAComponentPath
 from .spaces import project_space
@@ -97,6 +98,22 @@ def project_variation_operator(
     resolver: CSAComponentDescriptorResolver,
 ) -> JSONValue:
     """Project one exact built-in variation operator recursively."""
+    if isinstance(operator, GroupedVariation):
+        if type(operator) is not GroupedVariation:
+            return resolver.resolve_custom_component(path)
+        return builtin_component_node(
+            identifier="variopt.operator.grouped-variation",
+            configuration={
+                "space": project_space(
+                    operator.layout.space,
+                    path=(*path, "space"),
+                    resolver=resolver,
+                ),
+                "mode": operator.mode,
+                "max_fraction": operator.max_fraction,
+            },
+        )
+
     if isinstance(operator, UniformCrossover):
         if type(operator) is not UniformCrossover:
             return resolver.resolve_custom_component(path)

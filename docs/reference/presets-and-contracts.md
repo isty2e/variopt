@@ -27,12 +27,25 @@ cycle defaults. It does not define a perturbation schedule by itself.
 `derive_csa_defaults(..., style=...)` derives execution-facing defaults from a
 structured search space: sampler, diversity metric, and perturbation schedule.
 
-The derived schedule uses permutation operators only when the whole space is a
-`PermutationSpace`. For a space that nests a `PermutationSpace` with more than
-one position, its operators change positions independently and produce invalid
-candidates. `CSAOptimizer.from_space_defaults(...)` raises `TypeError` instead
-of installing that schedule. A schedule passed explicitly is not checked,
-including one taken from `derive_csa_defaults(...)`.
+For a top-level `PermutationSpace`, CSA uses permutation operators directly.
+In a `RecordSpace`, `TupleSpace`, or `ArraySpace`, each multi-position
+permutation counts as one unit alongside the independent leaves. For example,
+a scalar and a ten-position ordering each have a one-half chance of selection
+when CSA edits one unit. Distance still counts mismatches by position.
+
+| Operation | Independent leaf | Permutation |
+| --- | --- | --- |
+| Regular or initial crossover | `UniformCrossover` | `OrderCrossover` |
+| Bounded mutation | `BoundedMutation` | `InversionMutation` |
+| Random reset family (`variopt` only) | `RandomResetMutation` | `SwapMutation` |
+
+With proposal adaptation enabled, these grouped operators participate in
+mutation-family weighting only. Leaf weighting and numeric covariance assume
+independently editable positions.
+
+If you supply a schedule, choose operators that preserve each ordering.
+Applying a standalone leafwise operator to the whole candidate can create
+duplicates because it edits permutation positions independently.
 
 `CSAOptimizer.from_space_defaults(...)` wires those axes together. Explicit
 keyword overrides win over fields already present on the profile, and profile
@@ -49,9 +62,9 @@ Current meaning:
 
 - `CSAProfile(preset="variopt")`
 - `derive_csa_defaults(..., style="variopt")`
-- regular family: `UniformCrossover x2`
-- initial family: `UniformCrossover x2`
-- mutation family: `BoundedMutation x2 + RandomResetMutation x1`
+- regular and initial families: two crossovers each
+- mutation family: two bounded mutations and one reset, with the permutation
+  operations shown above
 - profile-level far-update default: `far_update_mode="crowding_aware"`
 - profile-level staged bank-growth default: `max_bank_capacity=24`
 

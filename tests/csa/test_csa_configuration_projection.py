@@ -48,6 +48,7 @@ from variopt.json_types import (
     JSONValue,
     require_json_list,
     require_json_mapping,
+    require_json_str,
 )
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
@@ -282,6 +283,45 @@ class CSAConfigurationProjectionTests:
         assert "variopt.operator.order-crossover" in manifest.canonical_json()
         assert "variopt.operator.inversion-mutation" in manifest.canonical_json()
         assert "variopt.operator.swap-mutation" in manifest.canonical_json()
+
+    def test_nested_permutation_manifest_describes_the_grouped_operations(self) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(5))
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space, bank_capacity=6, random_state=3
+        )
+        explicit = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            perturbation_schedule=derive_csa_defaults(space).perturbation_schedule,
+            random_state=3,
+        )
+        manifest = optimizer.configuration_manifest()
+
+        assert explicit.configuration_manifest().fingerprint == manifest.fingerprint
+        configurations = [
+            require_json_mapping(node["configuration"], field_name="operator")
+            for node in _builtin_component_nodes(manifest.to_dict())
+            if node["identifier"] == "variopt.operator.grouped-variation"
+        ]
+        assert len(configurations) == 4
+        assert all(
+            config["space"] == manifest.configuration["space"]
+            for config in configurations
+        )
+        modes = sorted(
+            require_json_str(config["mode"], field_name="mode")
+            for config in configurations
+        )
+        assert modes == [
+            "bounded-inversion",
+            "reset-swap",
+            "uniform-order",
+            "uniform-order",
+        ]
+        for config in configurations:
+            assert config["max_fraction"] == (
+                0.5 if config["mode"] == "uniform-order" else 0.2
+            )
 
     def test_equivalent_resolved_profiles_ignore_boundary_preset_shape(self) -> None:
         default_optimizer = integer_optimizer()

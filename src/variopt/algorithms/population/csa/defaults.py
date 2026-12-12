@@ -7,6 +7,7 @@ from typing import Generic, Literal, TypeVar, overload
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....diversity import StructuredSpaceDiversityMetric
+from ....operators import VariationOperator
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import PermutationSpace, StructuredSearchSpace
 from ....spaces.leaf_independence import has_coupled_permutation_positions
@@ -14,6 +15,7 @@ from ....spaces.types import SpaceCandidateValue
 from ..permutation.operators import InversionMutation, OrderCrossover, SwapMutation
 from .generation.perturbation import CSAPerturbationSchedule, CSAPerturbationSpec
 from .operators import BoundedMutation, RandomResetMutation, UniformCrossover
+from .operators.grouped import GroupedVariation, VariationLayout
 
 BoundaryT = TypeVar("BoundaryT")
 CandidateT = TypeVar("CandidateT", bound=SpaceCandidateValue)
@@ -216,10 +218,9 @@ def derive_csa_defaults(
 
     Notes
     -----
-    Only a top-level ``PermutationSpace`` receives permutation operators. For
-    a space that nests one, the derived schedule changes positions
-    independently and produces invalid candidates;
-    ``CSAOptimizer.from_space_defaults`` refuses to install it.
+    A top-level permutation uses permutation operators directly. In a record,
+    tuple, or array, the schedule selects each multi-position permutation as
+    one unit alongside the independent leaves.
     """
     if isinstance(space, PermutationSpace):
         return derive_permutation_csa_defaults(
@@ -227,85 +228,38 @@ def derive_csa_defaults(
             style=style,
         )
 
-    perturbation_schedule = CSAPerturbationSchedule(
-        regular_family=(
-            CSAPerturbationSpec(
-                UniformCrossover(space=space),
-                count=2,
-            ),
-        ),
-        initial_family=(
-            CSAPerturbationSpec(
-                UniformCrossover(space=space),
-                count=2,
-            ),
-        ),
-        mutation_family=(
-            CSAPerturbationSpec(
-                BoundedMutation(space=space),
-                count=2,
-            ),
-            CSAPerturbationSpec(
-                RandomResetMutation(space=space),
-                count=1,
-            ),
-        ),
-    )
+    joung = style == "joung_2018"
+    count = 10 if joung else 2
+    initial_fraction = 0.2 if joung else 0.5
+    regular: VariationOperator[CandidateT]
+    initial: VariationOperator[CandidateT]
+    bounded: VariationOperator[CandidateT]
+    reset: VariationOperator[CandidateT]
 
-    if style == "joung_2018":
-        perturbation_schedule = CSAPerturbationSchedule(
-            regular_family=(
-                CSAPerturbationSpec(
-                    UniformCrossover(
-                        space=space,
-                        max_exchange_fraction=0.5,
-                    ),
-                    count=10,
-                ),
-            ),
-            initial_family=(
-                CSAPerturbationSpec(
-                    UniformCrossover(
-                        space=space,
-                        max_exchange_fraction=0.2,
-                    ),
-                    count=10,
-                ),
-            ),
-            mutation_family=(
-                CSAPerturbationSpec(
-                    BoundedMutation(
-                        space=space,
-                        max_perturbation_fraction=0.2,
-                    ),
-                    count=10,
-                ),
-            ),
-        )
+    if has_coupled_permutation_positions(space):
+        layout = VariationLayout(space)
+        regular = GroupedVariation(layout, "uniform-order", 0.5)
+        initial = GroupedVariation(layout, "uniform-order", initial_fraction)
+        bounded = GroupedVariation(layout, "bounded-inversion", 0.2)
+        reset = GroupedVariation(layout, "reset-swap", 0.2)
+    else:
+        regular = UniformCrossover(space=space)
+        initial = UniformCrossover(space=space, max_exchange_fraction=initial_fraction)
+        bounded = BoundedMutation(space=space)
+        reset = RandomResetMutation(space=space)
+
+    mutations: tuple[CSAPerturbationSpec[CandidateT], ...] = (
+        CSAPerturbationSpec(bounded, count=count),
+    )
+    if not joung:
+        mutations += (CSAPerturbationSpec(reset, count=1),)
 
     return CSADefaultComponents(
         sampler=SearchSpaceSampler(space=space),
         diversity_metric=StructuredSpaceDiversityMetric(space=space),
-        perturbation_schedule=perturbation_schedule,
-    )
-
-
-def derived_schedule_keeps_candidates_valid(
-    space: StructuredSearchSpace[BoundaryT, CandidateT],
-) -> bool:
-    """Return whether the derived perturbation schedule keeps candidates valid.
-
-    Parameters
-    ----------
-    space : StructuredSearchSpace[BoundaryT, CandidateT]
-        Structured search space passed to ``derive_csa_defaults``.
-
-    Returns
-    -------
-    bool
-        ``False`` when ``space`` nests a ``PermutationSpace`` whose positions
-        the derived leafwise operators would change independently.
-    """
-    return isinstance(space, PermutationSpace) or not (
-        has_coupled_permutation_positions(space)
+        perturbation_schedule=CSAPerturbationSchedule(
+            regular_family=(CSAPerturbationSpec(regular, count=count),),
+            initial_family=(CSAPerturbationSpec(initial, count=count),),
+            mutation_family=mutations,
+        ),
     )

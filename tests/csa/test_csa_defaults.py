@@ -1,19 +1,24 @@
 """Tests for space-derived CSA default components."""
 
+import json
 from collections.abc import Sequence
 from dataclasses import replace
+from typing import Literal, TypeVar
 
 import numpy as np
 import pytest
 from typing_extensions import override
 
 from variopt import (
+    ArraySpace,
+    CategoricalSpace,
     IntegerSpace,
     Objective,
     PermutationSpace,
     Problem,
     Proposal,
     RealSpace,
+    RecordSpace,
     Study,
     TupleSpace,
 )
@@ -54,8 +59,11 @@ from variopt.diversity import (
 from variopt.evaluators import SequentialEvaluator
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
+from variopt.spaces import StructuredSearchSpace
 from variopt.spaces.types import SpaceBoundaryValue, SpaceCandidateValue
 
+BoundaryT = TypeVar("BoundaryT")
+CandidateT = TypeVar("CandidateT", bound=SpaceCandidateValue)
 WeightedOrderCandidate = tuple[SpaceCandidateValue, ...]
 
 
@@ -288,20 +296,161 @@ class CSADefaultComponentTests:
 
         assert result.best_observation is not None
 
-    @pytest.mark.parametrize("profile", [None, CSAProfile(preset="joung_2018")])
-    def test_from_space_defaults_rejects_derived_schedule_for_nested_permutation(
+    @pytest.mark.parametrize("style", ["variopt", "joung_2018"])
+    @pytest.mark.parametrize(
+        "space",
+        [
+            TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(5)),
+            RecordSpace(order=PermutationSpace(3), depth=IntegerSpace(0, 4)),
+            ArraySpace(PermutationSpace(4), length=2),
+        ],
+    )
+    def test_from_space_defaults_runs_nested_permutations(
         self,
-        profile: CSAProfile[WeightedOrderCandidate] | None,
+        space: StructuredSearchSpace[BoundaryT, CandidateT],
+        style: Literal["variopt", "joung_2018"],
     ) -> None:
-        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(size=5))
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=CSAProfile(preset=style, seed_count=1),
+            random_state=0,
+        )
+        study = Study(
+            problem=Problem(space=space, objective=lambda candidate: 0.0),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator[BoundaryT, CandidateT](),
+        )
 
-        with pytest.raises(TypeError, match="nested PermutationSpace"):
-            _ = CSAOptimizer.from_space_defaults(
-                space=space,
-                bank_capacity=6,
-                profile=profile,
-                random_state=0,
-            )
+        result, _ = study.optimize(max_evaluations=70)
+
+        assert len(result.observations) == 70
+        for observation in result.observations:
+            space.validate(observation.candidate)
+
+    @pytest.mark.parametrize("style", ["variopt", "joung_2018"])
+    def test_wrapping_a_permutation_preserves_schedule_and_random_stream(
+        self,
+        style: Literal["variopt", "joung_2018"],
+    ) -> None:
+        order = PermutationSpace(7)
+        plain = derive_csa_defaults(order, style=style).perturbation_schedule
+        nested = derive_csa_defaults(
+            TupleSpace(order), style=style
+        ).perturbation_schedule
+        plain_rng = np.random.RandomState(7)
+        nested_rng = np.random.RandomState(7)
+        parents = (tuple(range(7)), tuple(reversed(range(7))))
+
+        for plain_family, nested_family in (
+            (plain.regular_family, nested.regular_family),
+            (plain.initial_family, nested.initial_family),
+            (plain.mutation_family, nested.mutation_family),
+        ):
+            for original, wrapped in zip(plain_family, nested_family, strict=True):
+                assert wrapped.count == original.count
+                assert wrapped.operator.arity == original.operator.arity
+                inputs = parents[: original.operator.arity]
+                for _ in range(10):
+                    expected = original.operator.apply(inputs, plain_rng)
+                    actual = wrapped.operator.apply(
+                        tuple((p,) for p in inputs), nested_rng
+                    )
+                    assert actual == (expected,)
+
+        assert plain_rng.random_sample() == nested_rng.random_sample()
+
+    def test_nested_permutation_mutation_targets_one_array_element_at_a_time(
+        self,
+    ) -> None:
+        space = ArraySpace(PermutationSpace(5), length=2)
+        parent = space.normalize(((0, 1, 2, 3, 4), (4, 3, 2, 1, 0)))
+        family = derive_csa_defaults(space).perturbation_schedule.mutation_family
+        rng = np.random.RandomState(11)
+
+        for spec in family:
+            edited = set[int]()
+            for _ in range(20):
+                child = spec.operator.apply((parent,), rng)
+                space.validate(child)
+                (index,) = (i for i in range(2) if parent[i] != child[i])
+                edited.add(index)
+
+            assert edited == {0, 1}
+
+    def test_bounded_mutation_counts_blocks_and_scalars_in_the_same_edit(self) -> None:
+        space = ArraySpace(
+            RecordSpace(order=PermutationSpace(5), mode=CategoricalSpace(("a", "b"))),
+            length=5,
+        )
+        rng = np.random.RandomState(23)
+        parent = space.sample(rng)
+        schedule = derive_csa_defaults(space).perturbation_schedule
+        bounded = schedule.mutation_family[0].operator
+
+        # Both inversion and a two-choice categorical mutation always change
+        # their target. The 20% cap applies to ten units, not thirty positions.
+        edits: set[tuple[str, ...]] = set()
+        for _ in range(40):
+            child = bounded.apply((parent,), rng)
+            space.validate(child)
+            changed = [
+                key
+                for before, after in zip(parent, child, strict=True)
+                for key in before
+                if before[key] != after[key]
+            ]
+            assert 1 <= len(changed) <= 2
+            edits.add(tuple(sorted(changed)))
+
+        assert ("mode", "order") in edits
+
+    def test_adaptive_nested_permutation_checkpoint_matches_continuation(self) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(5))
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=CSAProfile(
+                seed_count=1,
+                proposal_policy=CSAProposalPolicy(
+                    enabled=True, numeric_covariance_strength=1.0
+                ),
+            ),
+            random_state=19,
+        )
+        study = Study(
+            problem=Problem(space=space, objective=WeightedOrderObjective()),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator[
+                Sequence[SpaceBoundaryValue], WeightedOrderCandidate
+            ](),
+        )
+        _, start = study.run(max_evaluations=6)
+        _, state = study.run(
+            max_evaluations=32, initial_state=start, stop_at_checkpoint_boundary=True
+        )
+        assert state.proposal_state.update_index > 0
+        assert len(state.proposal_state.family_stats) == 2
+        assert not state.proposal_state.leaf_stats
+        assert not state.proposal_state.numeric_covariance_stats
+
+        payload = json.loads(
+            json.dumps(optimizer.state_to_dict(state), allow_nan=False)
+        )
+        restored = optimizer.state_from_dict(payload)
+
+        expected, uninterrupted = study.run(
+            max_evaluations=32, initial_state=state, stop_at_checkpoint_boundary=True
+        )
+        actual, resumed = study.run(
+            max_evaluations=32, initial_state=restored, stop_at_checkpoint_boundary=True
+        )
+
+        assert expected.records
+        assert actual == expected
+        assert optimizer.state_to_dict(resumed) == optimizer.state_to_dict(
+            uninterrupted
+        )
 
     @pytest.mark.parametrize("schedule_on_profile", [False, True])
     def test_from_space_defaults_runs_supplied_schedule_for_nested_permutation(

@@ -60,19 +60,14 @@ Generic numeric crossover can create duplicates or omit values and is therefore
 not valid for this space. `OrderCrossover`, `SwapMutation`, and
 `InversionMutation` preserve permutation candidates.
 
-Built-in components that change one position at a time reject a
-`PermutationSpace` with more than one position, whether it is the whole space
-or nested in a record, tuple, or array:
+The following components reject a `PermutationSpace` with more than one
+position, whether it is the whole space or nested in a record, tuple, or array:
 
 - `DifferentialEvolutionOptimizer` and CSA's `DifferentialEvolutionVariation`
   raise `TypeError` at construction.
 - The structured local-search kernels raise `TypeError` if any proposal in the
   batch enables search. A batch that explicitly disables search for every
   proposal still evaluates the original permutations.
-- `CSAOptimizer.from_space_defaults(...)` derives permutation operators only
-  when the whole space is a `PermutationSpace`. For a space that nests one,
-  pass a `perturbation_schedule` whose operators preserve the permutation;
-  without one it raises `TypeError`.
 
 ## Run the study
 
@@ -92,3 +87,39 @@ The candidate remains a `tuple[int, ...]`; no vector decoding step is needed.
 See [Population Algorithms](../concepts/population-algorithms.md) for the role
 of genetic operators and [the population API](../reference/api/population.md)
 for the complete public operator surface.
+
+## Optimize several orderings with CSA
+
+Use `CSAOptimizer.from_space_defaults()` when a record, tuple, or array
+contains permutations. For example, schedule the same four jobs on two days.
+Job 0 should run early on the first day and job 3 early on the second. Each
+job that runs in the same time slot both days adds a penalty.
+
+```python
+from variopt import ArraySpace, PermutationSpace, Problem, Study
+from variopt.algorithms.population import CSAOptimizer
+from variopt.evaluators import SequentialEvaluator
+
+
+def schedule_cost(days: tuple[tuple[int, ...], ...]) -> float:
+    first, second = days
+    repeated_slots = sum(a == b for a, b in zip(first, second, strict=True))
+    return float(first.index(0) + second.index(3) + repeated_slots)
+
+
+space = ArraySpace(PermutationSpace(4), length=2)
+study = Study(
+    problem=Problem(space=space, objective=schedule_cost),
+    run_method=CSAOptimizer.from_space_defaults(
+        space=space, bank_capacity=8, random_state=0
+    ),
+    evaluator=SequentialEvaluator(),
+)
+result, _ = study.optimize(max_evaluations=80)
+print(result.best_observation.candidate)
+```
+
+CSA can change either day's ordering while keeping all four jobs in that
+day. If you supply a schedule yourself, its operators must preserve each
+permutation. See [CSA preset axes](../reference/presets-and-contracts.md#csa-preset-axes)
+for how CSA selects edits.
