@@ -45,6 +45,13 @@ class CSABankingState(FrozenGenericSlotsCompat, Generic[CandidateT]):
     growth_state: CSABankGrowthState[CandidateT]
     clustering_state: CSAClusteringState[CandidateT]
 
+    @property
+    def checkpoint_blocker(self) -> str | None:
+        """Return why the banking state cannot be saved, or ``None`` if idle."""
+        if self.refresh_state is not None:
+            return "banking-state checkpoints require reference refresh to be idle"
+        return None
+
     def to_dict(
         self,
         *,
@@ -67,9 +74,8 @@ class CSABankingState(FrozenGenericSlotsCompat, Generic[CandidateT]):
         ValueError
             If reference refresh is still in progress.
         """
-        if self.refresh_state is not None:
-            msg = "banking-state checkpoints require reference refresh to be idle"
-            raise ValueError(msg)
+        if (blocker := self.checkpoint_blocker) is not None:
+            raise ValueError(blocker)
 
         return {
             "bank": self.bank.to_dict(candidate_to_dict=candidate_to_dict),

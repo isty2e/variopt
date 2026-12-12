@@ -499,10 +499,10 @@ class CSAOptimizer(
         Returns
         -------
         bool
-            ``True`` when no pending proposals or in-flight generation runtime
-            would be lost by checkpoint serialization.
+            ``True`` when no proposals or attributions are pending and both
+            generation and reference refresh are idle.
         """
-        return state.pending_proposals.is_empty and not state.generation_state.is_active
+        return state.checkpoint_blocker is None
 
     def state_from_dict(
         self,
