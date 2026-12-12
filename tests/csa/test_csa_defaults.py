@@ -36,6 +36,7 @@ from variopt.algorithms.population.csa.engine.ask import (
     apply_variation_operator_from_validated_parents,
 )
 from variopt.algorithms.population.csa.generation.proposal.logic import (
+    mutation_family_key,
     record_proposal_attribution,
     sample_mutation_family_indices,
 )
@@ -60,6 +61,7 @@ from variopt.evaluators import SequentialEvaluator
 from variopt.operators import VariationOperator
 from variopt.sampling import CandidateSampler, SearchSpaceSampler
 from variopt.spaces import StructuredSearchSpace
+from variopt.spaces.projections import compile_homogeneous_numeric_subspace
 from variopt.spaces.types import SpaceBoundaryValue, SpaceCandidateValue
 
 BoundaryT = TypeVar("BoundaryT")
@@ -360,6 +362,40 @@ class CSADefaultComponentTests:
 
         assert plain_rng.random_sample() == nested_rng.random_sample()
 
+    def test_mixed_crossovers_count_a_whole_ordering_as_one_unit(self) -> None:
+        space = TupleSpace(PermutationSpace(6), *(IntegerSpace(0, 2) for _ in range(9)))
+        primary = (tuple(range(6)),) + (0,) * 9
+        partner = (tuple(reversed(range(6))),) + (2,) * 9
+        schedule = derive_csa_defaults(space, style="joung_2018").perturbation_schedule
+
+        # The ten units allow five edits in regular children and two in initial ones.
+        for family, limit in (
+            (schedule.regular_family, 5),
+            (schedule.initial_family, 2),
+        ):
+            rng = np.random.RandomState(23)
+            mixed_edits = False
+            counts = set[int]()
+            for _ in range(64):
+                child = family[0].operator.apply((primary, partner), rng)
+                space.validate(child)
+                order, *scalars = child
+                assert isinstance(order, tuple)
+                assert all(value in (0, 2) for value in scalars)
+
+                # Reversed parents share no positions. Order crossover retains
+                # a segment from the primary rather than copying the partner.
+                assert any(index == value for index, value in enumerate(order))
+                copied = scalars.count(2)
+                changed_order = order != primary[0]
+                counts.add(copied + int(changed_order))
+                if changed_order and copied:
+                    mixed_edits = True
+
+            assert mixed_edits
+            assert min(counts) == 1
+            assert max(counts) == limit
+
     def test_nested_permutation_mutation_targets_one_array_element_at_a_time(
         self,
     ) -> None:
@@ -404,6 +440,57 @@ class CSADefaultComponentTests:
             edits.add(tuple(sorted(changed)))
 
         assert ("mode", "order") in edits
+
+    @pytest.mark.parametrize(
+        "coupled", [False, True], ids=["independent", "permutation"]
+    )
+    def test_grouped_mutations_skip_path_and_covariance_attribution(
+        self, coupled: bool
+    ) -> None:
+        positions = (
+            PermutationSpace(5)
+            if coupled
+            else TupleSpace(*(IntegerSpace(0, 4) for _ in range(5)))
+        )
+        space = TupleSpace(IntegerSpace(0, 10), positions)
+        assert compile_homogeneous_numeric_subspace(space) is not None
+
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=CSAProfile(
+                seed_count=1,
+                proposal_policy=CSAProposalPolicy(
+                    enabled=True, numeric_covariance_strength=1.0
+                ),
+            ),
+            random_state=19,
+        )
+        study = Study(
+            problem=Problem(space=space, objective=lambda candidate: 0.0),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator(),
+        )
+        _, start = study.run(max_evaluations=6)
+        _, issued = optimizer.ask(start, batch_size=7)
+
+        # Inspect the first generation before bank survival filters the evidence.
+        mutations = [
+            item
+            for item in issued.proposal_state.pending_attributions
+            if isinstance(item, ProposalAttribution)
+        ]
+        assert len(mutations) == 3
+        assert {item.proposal_family_key for item in mutations} == {
+            mutation_family_key(0),
+            mutation_family_key(1),
+        }
+        for item in mutations:
+            assert bool(item.mutated_leaf_paths) == (not coupled)
+            expect_covariance = (
+                not coupled and item.proposal_family_key == mutation_family_key(0)
+            )
+            assert (item.numeric_subspace_attribution is not None) == expect_covariance
 
     def test_adaptive_nested_permutation_checkpoint_matches_continuation(self) -> None:
         space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(5))
