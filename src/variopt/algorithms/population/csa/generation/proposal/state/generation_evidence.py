@@ -174,7 +174,9 @@ class ProposalGenerationAdaptationEvidence:
             msg = "local_displacement_leaf_summaries must use distinct paths"
             raise ValueError(msg)
 
-        all_summaries = (
+        all_summaries: tuple[
+            ProposalFamilyAdaptationSummary | ProposalLeafAdaptationSummary, ...
+        ] = (
             *self.family_summaries,
             *self.mutation_leaf_summaries,
             *self.local_displacement_leaf_summaries,

@@ -321,15 +321,15 @@ def apply_tell(
                     continue
                 else:
                     assert_never(route)
-            observation = CSACutoffObservation(
+            cutoff_observation = CSACutoffObservation(
                 score_gap=score_gap,
                 unused_entry_count=unused_entry_count,
                 full_bank_transition_count=full_bank_transition_count,
                 local_transition_count=local_transition_count,
             )
-            score_gap = observation.score_gap
+            score_gap = cutoff_observation.score_gap
             reduction_speed = cutoff_schedule.resolve_reduction_speed(
-                observation=observation,
+                observation=cutoff_observation,
             )
         next_progression_state, cycle_increment = advance_cutoff_state(
             state=engine_state.progression_state,
