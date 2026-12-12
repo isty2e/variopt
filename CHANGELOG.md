@@ -20,6 +20,11 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- `CSAOptimizer.from_space_defaults()` and `derive_csa_defaults()` now preserve
+  permutations nested in records, tuples, and arrays. Both presets select
+  each ordering as a unit. Editing positions independently could produce
+  duplicate entries. The new grouped operators change configuration fingerprints
+  for these schedules. Top-level permutation defaults are unchanged.
 - `Study` checks the request count of async evaluator sessions before collecting
   results or returning a resumable step session. When validation rejects a
   session, it attempts to cancel it without hiding the original error if the
@@ -85,16 +90,11 @@ format. Stability guarantees for the public surface are documented in the
   or array, with `TypeError` before any evaluation. They previously accepted
   the space and failed during the run with `permutation candidate must not
   contain duplicate entries`. This applies to `DifferentialEvolutionOptimizer`
-  and CSA's `DifferentialEvolutionVariation` at construction, to the structured
-  local-search kernels when they prepare a search, and to
-  `CSAOptimizer.from_space_defaults()` when it would install the derived
-  perturbation schedule on a space that nests a permutation. A kernel's
+  and CSA's `DifferentialEvolutionVariation` at construction, and to the
+  structured local-search kernels when they prepare a search. A kernel's
   `TypeError` reaches a `Study` caller as the cause of `RunExecutionFailed`,
   like its other space rejections. A batch whose proposals all disable local
-  search still evaluates each original proposal once. A supplied
-  `perturbation_schedule` is used as before, including one taken from
-  `derive_csa_defaults()`, and a top-level `PermutationSpace` keeps its
-  derived permutation operators.
+  search still evaluates each original proposal once.
 
 ## [0.3.0] - 2026-09-29
 

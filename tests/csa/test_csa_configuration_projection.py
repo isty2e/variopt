@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from dataclasses import fields, replace
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -35,6 +36,10 @@ from variopt.algorithms.population.csa import (
 from variopt.algorithms.population.csa.manifest import (
     CSAComponentDescriptor,
     CSAConfigurationResolutionError,
+)
+from variopt.algorithms.population.csa.operators.grouped import (
+    GroupedVariation,
+    VariationLayout,
 )
 from variopt.algorithms.population.csa.profile import CSAResolvedProfile
 from variopt.algorithms.population.permutation import (
@@ -282,6 +287,61 @@ class CSAConfigurationProjectionTests:
         assert "variopt.operator.order-crossover" in manifest.canonical_json()
         assert "variopt.operator.inversion-mutation" in manifest.canonical_json()
         assert "variopt.operator.swap-mutation" in manifest.canonical_json()
+
+    @pytest.mark.parametrize("preset", ["variopt", "joung_2018"])
+    def test_nested_permutation_manifest_describes_the_grouped_operations(
+        self, preset: Literal["variopt", "joung_2018"]
+    ) -> None:
+        space = TupleSpace(RealSpace(0.0, 1.0), PermutationSpace(5))
+        optimizer = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=CSAProfile(preset=preset),
+            random_state=3,
+        )
+        explicit = CSAOptimizer.from_space_defaults(
+            space=space,
+            bank_capacity=6,
+            profile=CSAProfile(preset=preset),
+            perturbation_schedule=derive_csa_defaults(
+                space, style=preset
+            ).perturbation_schedule,
+            random_state=3,
+        )
+        manifest = optimizer.configuration_manifest()
+
+        assert explicit.configuration_manifest().fingerprint == manifest.fingerprint
+        (schedule,) = (
+            node
+            for node in _builtin_component_nodes(manifest.to_dict())
+            if node["identifier"] == "variopt.csa.perturbation-schedule"
+        )
+        families = require_json_mapping(
+            schedule["configuration"], field_name="schedule.configuration"
+        )
+        expected = {
+            "regular_family": [("uniform-order", 0.5)],
+            "initial_family": [
+                ("uniform-order", 0.2 if preset == "joung_2018" else 0.5)
+            ],
+            "mutation_family": [("bounded-inversion", 0.2)],
+        }
+        if preset == "variopt":
+            expected["mutation_family"].append(("reset-swap", 0.2))
+
+        for family, operations in expected.items():
+            specs = require_json_list(families[family], field_name=family)
+            for spec, (mode, fraction) in zip(specs, operations, strict=True):
+                (operator,) = (
+                    node
+                    for node in _builtin_component_nodes(spec)
+                    if node["identifier"] == "variopt.operator.grouped-variation"
+                )
+                assert operator["configuration"] == {
+                    "space": manifest.configuration["space"],
+                    "mode": mode,
+                    "max_fraction": fraction,
+                }
 
     def test_equivalent_resolved_profiles_ignore_boundary_preset_shape(self) -> None:
         default_optimizer = integer_optimizer()
@@ -1316,6 +1376,17 @@ class CSAConfigurationProjectionCoverageTests:
             "space",
             "structured_space",
             "max_perturbation_fraction",
+        }
+        assert {field.name for field in fields(GroupedVariation)} == {
+            "__orig_class__",
+            "layout",
+            "mode",
+            "max_fraction",
+        }
+        assert {field.name for field in fields(VariationLayout)} == {
+            "__orig_class__",
+            "space",
+            "units",
         }
         assert {field.name for field in fields(DifferentialEvolutionVariation)} == {
             "__orig_class__",
