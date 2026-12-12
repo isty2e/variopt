@@ -419,9 +419,60 @@ class ValidatedCompositeRecordSpace(CompositeRecordSpace, Protocol):
         ...
 
 
-CategoricalScalarSpace: TypeAlias = CategoricalSpace[SpaceScalarValue]
+class CompositeCategoricalSpace(Protocol):
+    """A categorical child whose choice type is private to the child.
+
+    Parents can inspect choices and sample values without assuming that
+    a string space, for example, accepts every scalar as input.
+    """
+
+    @property
+    def choices(self) -> tuple[SpaceScalarValue, ...]:
+        """Return the declared choices in sampling order."""
+        ...
+
+    def sample(self, random_state: np.random.RandomState) -> SpaceScalarValue:
+        """Sample one of the declared choices.
+
+        Parameters
+        ----------
+        random_state : numpy.random.RandomState
+            Generator shared by the parent and its children.
+
+        Returns
+        -------
+        SpaceScalarValue
+            A choice in its declared scalar type.
+        """
+        ...
+
+    def leaf_paths(self) -> tuple[LeafPath, ...]:
+        """Return the root path that the parent prefixes with its field or index."""
+        ...
+
+    def leaf_space_at_path(self, path: LeafPath) -> StructuredLeafSpace:
+        """Resolve a path after the parent removes its field or index.
+
+        Parameters
+        ----------
+        path : LeafPath
+            The empty path ``()`` for a categorical leaf.
+
+        Returns
+        -------
+        StructuredLeafSpace
+            The categorical child itself.
+
+        Raises
+        ------
+        TypeError
+            If the path descends below the leaf.
+        """
+        ...
+
+
 CompositeLeafChildSpace: TypeAlias = (
-    RealSpace | IntegerSpace | CategoricalScalarSpace | PermutationSpace
+    RealSpace | IntegerSpace | CompositeCategoricalSpace | PermutationSpace
 )
 CompositeNestedChildSpace: TypeAlias = (
     CompositeSequenceSpace | CompositeArraySpace | CompositeRecordSpace
@@ -429,20 +480,13 @@ CompositeNestedChildSpace: TypeAlias = (
 CompositeChildSpace: TypeAlias = CompositeLeafChildSpace | CompositeNestedChildSpace
 
 
-def is_categorical_child_space(
+def _uses_categorical_dispatch(
     space: CompositeChildSpace,
-) -> TypeGuard[CategoricalScalarSpace]:
-    """Return whether one composite child space is scalar categorical.
+) -> TypeGuard[CategoricalSpace[SpaceScalarValue]]:
+    """Select the categorical calling convention inside the composite adapters.
 
-    Parameters
-    ----------
-    space : CompositeChildSpace
-        Child space to classify.
-
-    Returns
-    -------
-    TypeGuard[CategoricalScalarSpace]
-        ``True`` when ``space`` is a scalar categorical leaf space.
+    The adapter checks the scalar shape. The child matches the value against
+    its own declared choices and enforces the canonical type.
     """
     return isinstance(space, CategoricalSpace)
 
@@ -922,7 +966,7 @@ def normalize_child_space(
     if isinstance(space, IntegerSpace):
         return space.normalize(require_integer_boundary_value(raw_candidate))
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.normalize(require_scalar_boundary_value(raw_candidate))
 
     if isinstance(space, PermutationSpace):
@@ -969,7 +1013,7 @@ def validate_child_space(
         space.validate(require_integer_candidate(candidate))
         return
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         space.validate(require_scalar_candidate(candidate))
         return
 
@@ -1031,7 +1075,7 @@ def child_candidates_equal(
             require_integer_candidate(right_candidate),
         )
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.candidates_equal(
             require_scalar_candidate(left_candidate),
             require_scalar_candidate(right_candidate),
@@ -1083,7 +1127,7 @@ def sample_child_space(
     if isinstance(space, IntegerSpace):
         return space.sample(random_state)
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.sample(random_state)
 
     if isinstance(space, PermutationSpace):
@@ -1131,7 +1175,7 @@ def leaf_value_at_child_space(
     if isinstance(space, IntegerSpace):
         return space.leaf_value_at_path(require_integer_candidate(candidate), path)
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.leaf_value_at_path(
             require_scalar_candidate(candidate),
             path,
@@ -1192,7 +1236,7 @@ def leaf_value_at_validated_child_space(
             path,
         )
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.leaf_value_at_validated_path(
             require_scalar_candidate(candidate),
             path,
@@ -1261,7 +1305,7 @@ def replace_leaf_values_in_child_space(
             require_integer_candidate(candidate), replacements
         )
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.replace_leaf_values(
             require_scalar_candidate(candidate),
             replacements,
@@ -1329,7 +1373,7 @@ def replace_leaf_values_in_validated_child_space(
             replacements,
         )
 
-    if is_categorical_child_space(space):
+    if _uses_categorical_dispatch(space):
         return space.replace_leaf_values_in_validated_candidate(
             require_scalar_candidate(candidate),
             replacements,

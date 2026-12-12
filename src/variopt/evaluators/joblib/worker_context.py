@@ -142,11 +142,10 @@ def evaluate_worker_session_request(
     request: EvaluationRequest[CandidateT],
 ) -> EvaluationOutcome[CandidateT, RequestAlignedEvaluationRecord]:
     """Evaluate one request against the token-qualified worker problem."""
-    problem = WORKER_PROBLEM_REGISTRY.problem_for(
-        token=token,
-        transport=transport,
+    return evaluate_request_outcome(
+        problem=WORKER_PROBLEM_REGISTRY.problem_for(token=token, transport=transport),
+        request=request,
     )
-    return evaluate_request_outcome(problem=problem, request=request)
 
 
 def evaluate_worker_session_request_attempt(

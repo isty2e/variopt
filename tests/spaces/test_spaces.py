@@ -397,6 +397,44 @@ class SearchSpaceTests:
         with pytest.raises(TypeError):
             _ = space.alternatives(True)
 
+    def test_typed_categorical_children_preserve_declared_choices(self) -> None:
+        letters: CategoricalSpace[str] = CategoricalSpace(("a", "b"))
+        flags = CategoricalSpace((0, 1))
+        pair = TupleSpace(letters, flags)
+        record = RecordSpace(letter=letters, flag=flags)
+
+        letter: str = letters.normalize("a")
+        values = pair.normalize([letter, True])
+        pair.validate(values)
+        assert pair.candidates_equal(values, ("a", 1))
+        assert type(values[1]) is int
+
+        named = record.normalize({"letter": letter, "flag": 1})
+        changed = record.replace_leaf_values(
+            named, {("letter",): "b", ("flag",): False}
+        )
+        record.validate(changed)
+        assert changed["letter"] == "b"
+        assert changed["flag"] == 0
+        assert type(changed["flag"]) is int
+
+    def test_typed_categorical_children_enforce_choice_and_type(self) -> None:
+        letters = CategoricalSpace(("a", "b"))
+        flags: CategoricalSpace[int] = CategoricalSpace((0, 1))
+        pair = TupleSpace(letters, flags)
+        record = RecordSpace(letter=letters)
+
+        with pytest.raises(TypeError, match="must be scalar"):
+            _ = pair.normalize([["a"], 1])
+        with pytest.raises(TypeError, match="declared choice type"):
+            pair.validate(("a", True))
+        with pytest.raises(ValueError, match="not in the declared choices"):
+            _ = record.normalize({"letter": "z"})
+
+        named = record.normalize({"letter": "a"})
+        with pytest.raises(ValueError, match="not in the declared choices"):
+            _ = record.replace_leaf_values(named, {("letter",): 1})
+
     def test_categorical_space_rejects_duplicate_choices(self) -> None:
         with pytest.raises(ValueError):
             _ = CategoricalSpace(("a", "a"))
