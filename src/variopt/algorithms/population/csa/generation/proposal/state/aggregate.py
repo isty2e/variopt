@@ -110,7 +110,12 @@ class CSAProposalState:
             msg = "numeric_covariance_stats must use distinct leaf path families"
             raise ValueError(msg)
 
-        all_stats = (
+        all_stats: tuple[
+            ProposalFamilyStat
+            | ProposalLeafStat
+            | ProposalNumericSubspaceCovarianceStat,
+            ...,
+        ] = (
             *self.family_stats,
             *self.leaf_stats,
             *self.local_displacement_leaf_stats,
@@ -519,36 +524,34 @@ class CSAProposalState:
             family_stat.family_key: family_stat for family_stat in self.family_stats
         }
         ordered_family_keys: list[str] = list(next_family_stats_by_key)
-        for summary in batch.family_summaries:
-            current_stat = next_family_stats_by_key.get(summary.family_key)
-            if current_stat is None:
-                current_stat = ProposalFamilyStat(
-                    family_key=summary.family_key,
+        for family in batch.family_summaries:
+            family_stat = next_family_stats_by_key.get(family.family_key)
+            if family_stat is None:
+                family_stat = ProposalFamilyStat(
+                    family_key=family.family_key,
                     last_update_index=next_update_index,
                 )
-                ordered_family_keys.append(summary.family_key)
-            next_family_stats_by_key[summary.family_key] = (
-                current_stat.record_generation(
-                    summary,
-                    current_update_index=next_update_index,
-                    adaptation_decay=self.policy.adaptation_decay,
-                )
+                ordered_family_keys.append(family.family_key)
+            next_family_stats_by_key[family.family_key] = family_stat.record_generation(
+                family,
+                current_update_index=next_update_index,
+                adaptation_decay=self.policy.adaptation_decay,
             )
 
         next_leaf_stats_by_path = {
             leaf_stat.path: leaf_stat for leaf_stat in self.leaf_stats
         }
         ordered_leaf_paths: list[LeafPath] = list(next_leaf_stats_by_path)
-        for summary in batch.mutation_leaf_summaries:
-            current_stat = next_leaf_stats_by_path.get(summary.path)
-            if current_stat is None:
-                current_stat = ProposalLeafStat(
-                    path=summary.path,
+        for leaf in batch.mutation_leaf_summaries:
+            leaf_stat = next_leaf_stats_by_path.get(leaf.path)
+            if leaf_stat is None:
+                leaf_stat = ProposalLeafStat(
+                    path=leaf.path,
                     last_update_index=next_update_index,
                 )
-                ordered_leaf_paths.append(summary.path)
-            next_leaf_stats_by_path[summary.path] = current_stat.record_generation(
-                summary,
+                ordered_leaf_paths.append(leaf.path)
+            next_leaf_stats_by_path[leaf.path] = leaf_stat.record_generation(
+                leaf,
                 current_update_index=next_update_index,
                 adaptation_decay=self.policy.adaptation_decay,
             )
@@ -558,17 +561,17 @@ class CSAProposalState:
             for leaf_stat in self.local_displacement_leaf_stats
         }
         ordered_local_leaf_paths: list[LeafPath] = list(next_local_leaf_stats_by_path)
-        for summary in batch.local_displacement_leaf_summaries:
-            current_stat = next_local_leaf_stats_by_path.get(summary.path)
-            if current_stat is None:
-                current_stat = ProposalLeafStat(
-                    path=summary.path,
+        for local_leaf in batch.local_displacement_leaf_summaries:
+            local_stat = next_local_leaf_stats_by_path.get(local_leaf.path)
+            if local_stat is None:
+                local_stat = ProposalLeafStat(
+                    path=local_leaf.path,
                     last_update_index=next_update_index,
                 )
-                ordered_local_leaf_paths.append(summary.path)
-            next_local_leaf_stats_by_path[summary.path] = (
-                current_stat.record_generation(
-                    summary,
+                ordered_local_leaf_paths.append(local_leaf.path)
+            next_local_leaf_stats_by_path[local_leaf.path] = (
+                local_stat.record_generation(
+                    local_leaf,
                     current_update_index=next_update_index,
                     adaptation_decay=self.policy.adaptation_decay,
                 )
@@ -584,11 +587,11 @@ class CSAProposalState:
         if self.policy.numeric_covariance_strength > 0.0:
             for numeric_evidence in batch.numeric_displacement_evidence:
                 displacement = numeric_evidence.displacement
-                current_stat = next_covariance_stats_by_paths.get(
+                covariance_stat = next_covariance_stats_by_paths.get(
                     displacement.leaf_paths
                 )
-                if current_stat is None:
-                    current_stat = ProposalNumericSubspaceCovarianceStat(
+                if covariance_stat is None:
+                    covariance_stat = ProposalNumericSubspaceCovarianceStat(
                         leaf_paths=displacement.leaf_paths,
                         discounted_displacement_sum=tuple(
                             0.0 for _ in displacement.displacement_coordinates
@@ -601,7 +604,7 @@ class CSAProposalState:
                     )
                     ordered_covariance_paths.append(displacement.leaf_paths)
                 next_covariance_stats_by_paths[displacement.leaf_paths] = (
-                    current_stat.record_successful_displacement(
+                    covariance_stat.record_successful_displacement(
                         displacement,
                         survival_efficiency=numeric_evidence.survival_efficiency,
                         current_update_index=next_update_index,
