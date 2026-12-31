@@ -1293,6 +1293,30 @@ class RuntimeArtifactsTests:
 
         assert materialized is payload
 
+    def test_custom_record_rechecks_a_distinct_candidate_with_live_space_equality(
+        self,
+    ) -> None:
+        request = EvaluationRequest(
+            proposal=Proposal(candidate=SpaceOwnedEqualityCandidate(1))
+        )
+        record = SpaceOwnedRecord(
+            request=request, candidate=SpaceOwnedEqualityCandidate(1), label="copy"
+        )
+        success = EvaluationSuccess(
+            request=request,
+            payload=record,
+            candidate_equal=space_owned_candidates_equal,
+        )
+        assert materialize_success_record(success) is record
+
+        record.candidate.stable_id = 2
+
+        assert not success.can_materialize_record_payload(record)
+        with pytest.raises(ValueError, match="payload candidate"):
+            replace(success, evaluation_count=2)
+        with pytest.raises(ValueError, match="payload candidate"):
+            pickle.dumps(success)
+
     def test_evaluation_success_with_payload_after_pickle_requires_candidate_equal(
         self,
     ) -> None:

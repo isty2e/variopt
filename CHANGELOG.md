@@ -42,9 +42,9 @@ format. Stability guarantees for the public surface are documented in the
 - CSA, the generational GAs and differential evolution check pending proposals
   using the proposal ID and the search space's candidate equality. A process
   round trip no longer requires Python equality on the candidate.
-- When an evaluation protocol returns a record, the attempt pipeline now
-  checks its candidates with the problem space's equality rule from the
-  first check, even if Python equality gives a different answer.
+- The first check of a protocol's record now uses the search space's
+  candidate equality. Reusing a custom record no longer lets a changed
+  request or candidate bypass validation when building feedback or results.
 - Built-in local searches keep the selected evaluation's payload and report
   its refinement relative to the original proposal, even when the evaluator
   changed the first candidate and the search found no improvement. The cost

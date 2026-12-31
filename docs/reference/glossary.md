@@ -274,16 +274,15 @@ checkpoint-safe report and state for aligned recovery when one was reached. See
 
 ## RunReport
 
-The generic terminal report produced by `Study.run(...)`. Stores ordered
-request-owned `EvaluationSuccess` history. For Study-produced reports,
-successful payloads have already been materialized into request-aligned feedback
-records, so `records` is the legacy record projection. If you construct a report
-manually from arbitrary request-free payloads, read those payloads through
-`successes` unless they are built-in scalar/vector payloads or already
-request-aligned records. `CandidateRefinement` provenance aligns with successes
-when a kernel or evaluator changed candidates before evaluation. Recorded
-evaluation failures are exposed separately through `RunReport.failures`; they
-are not mixed into `RunReport.successes` or `RunReport.records`. See
+The terminal report from `Study.run(...)`. Each entry in `successes` has a
+corresponding feedback record in `records`, in the same order. Read the
+success for its cost, diagnostics and any `CandidateRefinement`. Recorded
+failures appear separately in `failures`.
+
+`RunReport` builds all feedback records at construction. It can project built-in
+scalar and vector payloads. A custom record must already name the issued
+proposal and the evaluated candidate. An arbitrary request-free payload
+cannot be used to construct a report. See
 [`RunReport`][variopt.RunReport].
 
 ## RunResult

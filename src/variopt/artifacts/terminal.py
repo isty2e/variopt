@@ -15,6 +15,7 @@ from .attempts import (
     EvaluationFailure,
     EvaluationSuccess,
     materialize_success_records,
+    validated_success_payload,
 )
 from .records import (
     ObjectiveVectorPayload,
@@ -440,7 +441,9 @@ class RunResult(TerminalHistory[CandidateT, ObservationPayload]):
         )
 
         best = min(
-            self.successes, key=lambda success: success.payload.score, default=None
+            self.successes,
+            key=lambda success: validated_success_payload(success).score,
+            default=None,
         )
         if self.best_index is not None:
             if type(self.best_index) is not int:
@@ -677,10 +680,11 @@ class NondominatedRunSurface(TerminalHistory[CandidateT, ObjectiveVectorPayload]
             failures=failures,
             candidate_equal=candidate_equal,
         )
-        if (
-            len({len(success.payload.objective_scores) for success in self.successes})
-            > 1
-        ):
+        dimensions = {
+            len(validated_success_payload(success).objective_scores)
+            for success in self.successes
+        }
+        if len(dimensions) > 1:
             msg = "all objective score vectors must share one dimension"
             raise ValueError(msg)
         object.__setattr__(

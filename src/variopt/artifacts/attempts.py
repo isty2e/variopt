@@ -2,20 +2,18 @@
 
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import InitVar, dataclass, field
+from struct import pack
 from typing import Generic, Protocol, TypeAlias, TypeGuard, overload
 
 from typing_extensions import Self, TypeVar
 
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
-from ..spaces.equality import (
-    CandidateEquality,
-    candidates_match,
-    require_candidate_match,
-)
+from ..spaces.equality import CandidateEquality, candidates_match
 from ..typevars import CandidateT
 from .diagnostics import KernelDiagnostics
 from .records import (
+    EvaluationRecord,
     ObjectiveVectorPayload,
     ObjectiveVectorRecord,
     Observation,
@@ -49,6 +47,38 @@ MaterializableEvaluationPayload: TypeAlias = (
 )
 
 
+def _same_candidate_binding(previous: CandidateT, current: CandidateT) -> bool:
+    """Check representation identity, not equivalence in a search space."""
+    if previous is current:
+        return True
+    # Pickle writes exact ints and floats by value, without preserving aliases.
+    # A space can distinguish signed zeros, or an int from an equal float.
+    if type(previous) is int and type(current) is int:
+        return previous == current
+    if type(previous) is float and type(current) is float:
+        return pack(">d", previous) == pack(">d", current)
+    return False
+
+
+def _same_request_metadata(
+    expected: EvaluationRequest[CandidateT], actual: EvaluationRequest[CandidateT]
+) -> bool:
+    return (
+        type(actual) is EvaluationRequest
+        and actual.proposal_id == expected.proposal_id
+        and actual.proposal_evaluation_spec == expected.proposal_evaluation_spec
+    )
+
+
+def _record_binding(
+    record: RequestAlignedEvaluationRecord[CandidateT],
+) -> EvaluationRecord[CandidateT]:
+    """Capture the fields to check, without copying either candidate."""
+    if type(record) is Observation or type(record) is ObjectiveVectorRecord:
+        return record
+    return EvaluationRecord(request=record.request, candidate=record.candidate)
+
+
 @dataclass(frozen=True, slots=True)
 class ValidatedSuccessAlignment(Generic[CandidateT]):
     """Evidence for a specific request, refinement and record after validation.
@@ -61,7 +91,10 @@ class ValidatedSuccessAlignment(Generic[CandidateT]):
     refinement : CandidateRefinement[CandidateT] | None
         Checked relation between the issued and evaluated candidates.
     record : RequestAlignedEvaluationRecord[CandidateT] | None
-        Checked payload when it already contains a request.
+        Payload that supplied the record, if any.
+    binding : EvaluationRecord[CandidateT] | None
+        Request and evaluated candidate that were actually validated. Only
+        built-in immutable records can serve as their own binding.
     projects_source : bool
         Whether the record can be returned directly as feedback for the source.
     """
@@ -69,7 +102,29 @@ class ValidatedSuccessAlignment(Generic[CandidateT]):
     request: EvaluationRequest[CandidateT]
     refinement: CandidateRefinement[CandidateT] | None
     record: RequestAlignedEvaluationRecord[CandidateT] | None
+    binding: EvaluationRecord[CandidateT] | None
     projects_source: bool
+
+    def _covers_record(
+        self,
+        record: RequestAlignedEvaluationRecord[CandidateT] | None,
+        *,
+        predicate_stripped: bool,
+    ) -> bool:
+        """Reuse custom evidence only when transport stripped the predicate."""
+        if self.record is not record:
+            return False
+        binding = self.binding
+        if binding is record:
+            return True
+        if not predicate_stripped or record is None or binding is None:
+            return False
+        request = record.request
+        return (
+            _same_request_metadata(binding.request, request)
+            and _same_candidate_binding(binding.request.candidate, request.candidate)
+            and _same_candidate_binding(binding.candidate, record.candidate)
+        )
 
 
 EvaluationSuccessPickleState: TypeAlias = tuple[
@@ -350,8 +405,8 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         Optional diagnostics emitted by the kernel episode that produced this
         success.
     candidate_equal : CandidateEquality[CandidateT] | None, optional
-        Explicit candidate equality predicate used to validate refinement
-        alignment when raw scalar equality is not the search-space contract.
+        Predicate for record and refinement alignment when scalar equality
+        does not match the search space's contract.
 
     Notes
     -----
@@ -359,6 +414,8 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
     source or to the evaluated point, with the same proposal ID and evaluation
     spec. Feedback uses the source proposal. Custom record types must already
     supply it because only the built-in records can be projected automatically.
+    Keep candidate values stable for the lifetime of the result. After pickle
+    transport, supply ``candidate_equal`` again to validate a changed binding.
     """
 
     request: EvaluationRequest[CandidateT]
@@ -417,6 +474,15 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             msg = "refinement must be a CandidateRefinement"
             raise TypeError(msg)
 
+        object.__setattr__(self, "_alignment", self._validated_alignment())
+
+    @property
+    def _predicate_stripped(self) -> bool:
+        return self._candidate_equal is None and self._candidate_equal_required
+
+    def _validated_alignment(self) -> ValidatedSuccessAlignment[CandidateT] | None:
+        """Check the current payload before copying or transporting its evidence."""
+        refinement = self.refinement
         record = (
             self.payload
             if _is_request_aligned_payload_in_candidate_domain(
@@ -424,23 +490,34 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             )
             else None
         )
-        if refinement is None and record is None:
-            object.__setattr__(self, "_alignment", None)
-            return
-
         prior = self._alignment
+        if (
+            record is None
+            and prior is not None
+            and prior.record is not None
+            and prior.record is self.payload
+        ):
+            msg = "success payload lost its validated record fields"
+            raise TypeError(msg)
+        if refinement is None and record is None:
+            return None
+
         same_relation = (
             prior is not None
             and prior.request is self.request
             and prior.refinement is refinement
         )
-        if same_relation and prior is not None and prior.record is record:
-            return
-
         if (
-            self._candidate_equal is None
-            and self._candidate_equal_required
-            and ((refinement is not None and not same_relation) or record is not None)
+            same_relation
+            and prior is not None
+            and prior._covers_record(
+                record, predicate_stripped=self._predicate_stripped
+            )
+        ):
+            return prior
+
+        if self._predicate_stripped and (
+            (refinement is not None and not same_relation) or record is not None
         ):
             msg = "candidate_equal is required to revalidate changed success alignment"
             raise TypeError(msg)
@@ -453,35 +530,30 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
                 candidate_equal=self._candidate_equal,
             )
 
-        projects_source = record is not None and self._validate_record(record)
-        object.__setattr__(
-            self,
-            "_alignment",
-            ValidatedSuccessAlignment(
-                self.request, refinement, record, projects_source
-            ),
+        binding = None if record is None else _record_binding(record)
+        return ValidatedSuccessAlignment(
+            request=self.request,
+            refinement=refinement,
+            record=record,
+            binding=binding,
+            projects_source=binding is not None and self._validate_record(binding),
         )
 
-    def _validate_record(
-        self, record: RequestAlignedEvaluationRecord[CandidateT]
-    ) -> bool:
+    def _record_mismatch(self, record: EvaluationRecord[CandidateT]) -> str | None:
+        """Check facts shared by records at either end of a refinement."""
+        if not self._matches(record.candidate, self.candidate):
+            return "success payload candidate must match the success request candidate"
+        if not _same_request_metadata(self.request, record.request):
+            return "success payload request must match the success request"
+        return None
+
+    def _validate_record(self, record: EvaluationRecord[CandidateT]) -> bool:
         """Accept a source or evaluated request; only the former is ready for feedback."""
-        if record.candidate is not self.candidate:
-            require_candidate_match(
-                left_candidate=record.candidate,
-                right_candidate=self.candidate,
-                mismatch_message="success payload candidate must match the success request candidate",
-                candidate_equal=self._candidate_equal,
-            )
-        request = record.request
-        if (
-            type(request) is not EvaluationRequest
-            or request.proposal_id != self.proposal_id
-            or request.proposal_evaluation_spec != self.request.proposal_evaluation_spec
-        ):
-            msg = "success payload request must match the success request"
+        msg = self._record_mismatch(record)
+        if msg is not None:
             raise ValueError(msg)
 
+        request = record.request
         if self.refinement is not None:
             if self._matches(request.candidate, self.refinement.source_candidate):
                 return True
@@ -622,9 +694,11 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         Raises
         ------
         TypeError
-            If the success payload is not scalar.
+            If the payload is not scalar or its alignment cannot be checked.
+        ValueError
+            If the record no longer matches this success.
         """
-        payload = self.payload
+        payload = validated_success_payload(self)
         if isinstance(payload, (Observation, ObservationPayload)):
             return Observation(
                 proposal=self.source_proposal,
@@ -649,9 +723,11 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         Raises
         ------
         TypeError
-            If the success does not carry a vector payload or record.
+            If the payload is not vector-valued or its alignment cannot be checked.
+        ValueError
+            If the record no longer matches this success.
         """
-        payload = self.payload
+        payload = validated_success_payload(self)
         if isinstance(payload, (ObjectiveVectorPayload, ObjectiveVectorRecord)):
             return ObjectiveVectorRecord(
                 proposal=self.source_proposal,
@@ -688,14 +764,15 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         ):
             return False
 
-        if self._alignment is not None and self._alignment.record is payload:
+        if self._alignment is not None and self._alignment._covers_record(
+            payload, predicate_stripped=self._predicate_stripped
+        ):
             return self._alignment.projects_source
-        return (
-            payload.request.proposal_id == self.proposal_id
-            and payload.request.proposal_evaluation_spec
-            == self.request.proposal_evaluation_spec
-            and self._matches(payload.candidate, self.candidate)
-            and self._matches(payload.request.candidate, self.source_proposal.candidate)
+        if self._predicate_stripped:
+            return False
+        binding = _record_binding(payload)
+        return self._record_mismatch(binding) is None and self._matches(
+            binding.request.candidate, self.source_proposal.candidate
         )
 
     def with_payload(
@@ -763,8 +840,16 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             kernel_diagnostics=self.kernel_diagnostics,
             _candidate_equal=self._candidate_equal,
             _candidate_equal_required=self._candidate_equal_required,
-            _alignment=ValidatedSuccessAlignment(
-                self.request, self.refinement, record, projects_source=True
+            _alignment=(
+                self._alignment
+                if record is self.payload
+                else ValidatedSuccessAlignment(
+                    request=self.request,
+                    refinement=self.refinement,
+                    record=record,
+                    binding=_record_binding(record),
+                    projects_source=True,
+                )
             ),
         )
 
@@ -811,7 +896,7 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             self.refinement,
             self.kernel_diagnostics,
             self._candidate_equal_required,
-            self._alignment,
+            self._validated_alignment(),
         )
 
     def _restore_pickle_state(
@@ -874,6 +959,37 @@ def _is_request_aligned_payload_in_candidate_domain(
     """Narrow an erased payload generic after caller-side candidate alignment."""
     _ = candidate
     return is_request_aligned_record(payload)
+
+
+def validated_success_payload(
+    success: EvaluationSuccess[CandidateT, PayloadT_co],
+) -> PayloadT_co:
+    """Check record ownership before a projection or selection drops it.
+
+    Parameters
+    ----------
+    success : EvaluationSuccess[CandidateT, PayloadT]
+        Attempt whose values are about to be read independently of its record.
+
+    Returns
+    -------
+    PayloadT
+        Original payload, after checking any record fields on custom types.
+
+    Raises
+    ------
+    TypeError
+        If the record lost a required field or needs a new equality predicate.
+    ValueError
+        If the record no longer matches the success.
+    """
+    payload = success.payload
+    if (
+        type(payload) is not ObservationPayload
+        and type(payload) is not ObjectiveVectorPayload
+    ):
+        _ = success._validated_alignment()
+    return payload
 
 
 def materialize_success_record(

@@ -116,6 +116,18 @@ record's candidate must be the evaluated point. Its request can refer to
 either endpoint of the refinement, never a third point. Custom records must
 already refer to the issued proposal to serve as feedback.
 
+Keep a custom record's request and candidate stable while a success or report
+uses it. `RunReport` checks the record when you construct the report and
+retains the record itself. It does not copy your candidates. To correct a
+record, create a new one and call `success.with_payload(new_record)`.
+
+Pickle omits the equality function. A custom serializer must preserve the
+proposal ID, evaluation spec and shared references to the requested and
+evaluated candidates. Pickle stores built-in integers and floats by value,
+so these must retain their exact type and value, including the sign of zero.
+To replace a record after transport, pass
+`candidate_equal=problem.space.candidates_equal` to `with_payload`.
+
 If you already have successes, pass `successes=` to the constructor to keep
 their individual costs and diagnostics. To change refinement information,
 replace the affected success and rebuild the history. The `refinements` view
