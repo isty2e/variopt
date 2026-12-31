@@ -9,3 +9,5 @@ for the user-facing execution contract; internal episode and reservation
 objects are not part of the root facade.
 
 ::: variopt
+    options:
+      inherited_members: [from_successes, refinements]
