@@ -10,6 +10,7 @@ from typing_extensions import override
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....artifacts import Observation, Proposal
+from ....artifacts.alignment import proposals_match
 from ....execution import (
     EXACT_ASYNC_EXECUTION_MODEL,
     SEQUENTIAL_EXECUTION_MODEL,
@@ -402,7 +403,11 @@ class DifferentialEvolutionOptimizer(
             observation_tuple,
             strict=True,
         ):
-            if observation.proposal != pending_evaluation.proposal:
+            if not proposals_match(
+                pending_evaluation.proposal,
+                observation.proposal,
+                candidate_equal=self.space.candidates_equal,
+            ):
                 msg = "observations must align with pending proposal order"
                 raise ValueError(msg)
 

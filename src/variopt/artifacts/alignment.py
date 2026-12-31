@@ -3,12 +3,42 @@
 from typing_extensions import TypeVar
 
 from ..spaces import CandidateEquality
-from ..spaces.equality import scalar_candidate_equality
+from ..spaces.equality import candidates_match
+from ..typevars import CandidateT
 from .attempts import EvaluationAttemptBatch, EvaluationFailure, EvaluationSuccess
-from .requests import EvaluationRequest
+from .requests import EvaluationRequest, Proposal
 
-CandidateT = TypeVar("CandidateT")
 PayloadT = TypeVar("PayloadT")
+
+
+def proposals_match(
+    issued: Proposal[CandidateT],
+    returned: Proposal[CandidateT],
+    *,
+    candidate_equal: CandidateEquality[CandidateT] | None,
+) -> bool:
+    """Match a returned proposal to its issued ID and search point.
+
+    Parameters
+    ----------
+    issued, returned : Proposal[CandidateT]
+        Original proposal and its possibly transported counterpart.
+    candidate_equal : CandidateEquality[CandidateT] | None
+        Space predicate, or None for scalar equality.
+
+    Returns
+    -------
+    bool
+        Whether both identifiers and both candidates match.
+
+    Raises
+    ------
+    TypeError
+        If candidate equality does not produce a scalar bool.
+    """
+    return issued.proposal_id == returned.proposal_id and candidates_match(
+        issued.candidate, returned.candidate, candidate_equal=candidate_equal
+    )
 
 
 def validate_aligned_attempts(
@@ -94,7 +124,7 @@ def _requests_match(
     if left_request.proposal_evaluation_spec != right_request.proposal_evaluation_spec:
         return False
 
-    return _candidates_match(
+    return candidates_match(
         left_request.candidate,
         right_request.candidate,
         candidate_equal=candidate_equal,
@@ -127,37 +157,15 @@ def _success_matches_expected_request(
     ):
         return False
 
-    if not _candidates_match(
+    if not candidates_match(
         refinement.source_candidate,
         expected_request.candidate,
         candidate_equal=candidate_equal,
     ):
         return False
 
-    return _candidates_match(
+    return candidates_match(
         success.request.candidate,
         refinement.refined_candidate,
         candidate_equal=candidate_equal,
     )
-
-
-def _candidates_match(
-    left_candidate: CandidateT,
-    right_candidate: CandidateT,
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    if candidate_equal is None:
-        return scalar_candidate_equality(left_candidate, right_candidate)
-
-    return _require_bool_candidate_match(
-        candidate_equal(left_candidate, right_candidate)
-    )
-
-
-def _require_bool_candidate_match(candidates_match: object) -> bool:
-    if type(candidates_match) is not bool:
-        msg = "candidate equality must return bool"
-        raise TypeError(msg)
-
-    return candidates_match

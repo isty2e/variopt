@@ -849,6 +849,7 @@ class CSAOptimizer(
         for evaluation in evaluations:
             self.space.validate(evaluation.observation.candidate)
 
+        candidate_equal = self.space.candidates_equal
         local_displacement_leaf_path_inference: (
             Callable[[CandidateT, CandidateT], tuple[LeafPath, ...]] | None
         ) = None
@@ -914,6 +915,7 @@ class CSAOptimizer(
             return apply_tell(
                 state,
                 evaluations,
+                candidate_equal=candidate_equal,
                 bank_capacity=self.bank_capacity,
                 diversity_metric=self.diversity_metric,
                 cutoff_schedule=self.resolved_profile.cutoff_schedule,
@@ -929,6 +931,7 @@ class CSAOptimizer(
             lambda random_state: apply_tell(
                 state,
                 evaluations,
+                candidate_equal=candidate_equal,
                 bank_capacity=self.bank_capacity,
                 diversity_metric=self.diversity_metric,
                 cutoff_schedule=self.resolved_profile.cutoff_schedule,

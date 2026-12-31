@@ -300,6 +300,7 @@ class ClearingGeneticAlgorithmOptimizer(
             state,
             observations,
             population_size=self.population_size,
+            candidate_equal=self.space.candidates_equal,
             build_next_population=self._build_next_population,
             variant=GenerationalGAVariant.CLEARING,
         )

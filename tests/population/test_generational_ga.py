@@ -343,6 +343,7 @@ class GenerationalGALifecycleTests:
                 state,
                 tuple(outcome.observation for outcome in outcomes),
                 population_size=4,
+                candidate_equal=optimizer.space.candidates_equal,
                 build_next_population=TruncatingGenerationCommitter(),
                 variant=GenerationalGAVariant.NATIVE,
             )
