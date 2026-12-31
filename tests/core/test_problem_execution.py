@@ -11,8 +11,10 @@ from tests.problem_artifact_support import (
     LabelProtocol,
     LabelRecord,
     NaNObjective,
+    Point,
     ShiftedObservationProtocol,
     SquareObjective,
+    ZoneSpace,
     fail_on_four_objective_value,
 )
 from variopt import (
@@ -20,6 +22,7 @@ from variopt import (
     EvaluationRequest,
     IntegerSpace,
     Objective,
+    Observation,
     OptimizationDirection,
     Problem,
     Proposal,
@@ -39,6 +42,22 @@ from variopt.evaluation_pipeline import (
     evaluate_request_success,
 )
 from variopt.evaluators import SequentialEvaluator
+
+
+@dataclass(frozen=True, slots=True)
+class PointRecordProtocol(EvaluationProtocol[Point, Observation[Point]]):
+    """Return a record whose point representation may differ from the request."""
+
+    point: Point
+
+    @override
+    def evaluate_request(self, request: EvaluationRequest[Point]) -> Observation[Point]:
+        return Observation(
+            request=request.at_candidate(self.point),
+            candidate=self.point,
+            value=1.0,
+            score=1.0,
+        )
 
 
 class ExplodingObjective(Objective[int]):
@@ -546,6 +565,37 @@ class ProblemExecutionTests:
         assert attempts.success_indices == (0,)
         assert attempts.failures == ()
         assert attempts.payloads[0].value == 4.0
+
+    def test_record_validation_accepts_a_different_label_in_the_same_zone(self) -> None:
+        issued = Point(3, "issued")
+        returned = Point(3, "evaluated")
+        request = EvaluationRequest(proposal=Proposal(candidate=issued))
+        problem = Problem(
+            space=ZoneSpace(), evaluation_protocol=PointRecordProtocol(returned)
+        )
+        evaluator = SequentialEvaluator[Point, Point, Observation[Point]]()
+
+        direct = evaluate_request_success(problem=problem, request=request)
+        (batched,) = evaluator.evaluate_attempts(problem, (request,)).successes
+
+        for success in (direct, batched):
+            assert success.request is request
+            assert success.payload.candidate is returned
+            assert success.refinement is None
+
+    def test_record_validation_rejects_the_same_label_in_a_different_zone(self) -> None:
+        issued = Point(3, "issued")
+        returned = Point(4, "issued")
+        request = EvaluationRequest(proposal=Proposal(candidate=issued))
+        problem = Problem(
+            space=ZoneSpace(), evaluation_protocol=PointRecordProtocol(returned)
+        )
+        evaluator = SequentialEvaluator[Point, Point, Observation[Point]]()
+
+        with pytest.raises(ValueError, match="payload candidate must match"):
+            evaluate_request_success(problem=problem, request=request)
+        with pytest.raises(ValueError, match="payload candidate must match"):
+            evaluator.evaluate_attempts(problem, (request,))
 
     def test_sequential_evaluator_rejects_non_finite_objective_values(self) -> None:
         problem = Problem(

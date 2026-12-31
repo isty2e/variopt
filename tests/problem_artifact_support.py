@@ -1,7 +1,8 @@
 """Shared support for problem and artifact tests."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+import numpy as np
 from typing_extensions import override
 
 from variopt import (
@@ -12,6 +13,7 @@ from variopt import (
     ObservationEvaluationProtocol,
     OptimizationDirection,
     Proposal,
+    SearchSpace,
 )
 from variopt.artifacts import (
     InteractionEvaluationSpec,
@@ -19,6 +21,35 @@ from variopt.artifacts import (
     ObservationPayload,
     ProposalEvaluationSpec,
 )
+
+
+@dataclass(frozen=True)
+class Point:
+    zone: int = field(compare=False)
+    label: str
+
+    def __reduce__(self) -> tuple[type["Point"], tuple[int, str]]:
+        return Point, (self.zone, "transported")
+
+
+class ZoneSpace(SearchSpace[Point, Point]):
+    @override
+    def normalize(self, raw_candidate: Point) -> Point:
+        self.validate(raw_candidate)
+        return raw_candidate
+
+    @override
+    def validate(self, candidate: Point) -> None:
+        if candidate.zone < 0:
+            raise ValueError("negative zone")
+
+    @override
+    def sample(self, random_state: np.random.RandomState) -> Point:
+        return Point(int(random_state.randint(10)), "issued")
+
+    @override
+    def candidates_equal(self, left_candidate: Point, right_candidate: Point) -> bool:
+        return left_candidate.zone == right_candidate.zone
 
 
 def square_objective_value(candidate: int) -> float:

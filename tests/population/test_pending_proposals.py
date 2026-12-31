@@ -1,13 +1,14 @@
 """Proposal identity survives transport but not a change of search point."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from typing import TypeVar
 
 import numpy as np
 import pytest
 from typing_extensions import override
 
+from tests.problem_artifact_support import Point, ZoneSpace
 from variopt import EvaluationRequest, Observation, Problem, Proposal, Study
 from variopt.algorithms.population.csa import (
     CSAOptimizer,
@@ -21,36 +22,6 @@ from variopt.evaluators import JoblibEvaluator, SequentialEvaluator
 from variopt.execution import SYNC_BATCH_EXECUTION_MODEL
 from variopt.methods import RunMethod
 from variopt.operators import VariationOperator
-from variopt.spaces import SearchSpace
-
-
-@dataclass(frozen=True)
-class Point:
-    zone: int = field(compare=False)
-    label: str
-
-    def __reduce__(self) -> tuple[type["Point"], tuple[int, str]]:
-        return Point, (self.zone, "transported")
-
-
-class ZoneSpace(SearchSpace[Point, Point]):
-    @override
-    def normalize(self, raw_candidate: Point) -> Point:
-        self.validate(raw_candidate)
-        return raw_candidate
-
-    @override
-    def validate(self, candidate: Point) -> None:
-        if candidate.zone < 0:
-            raise ValueError("negative zone")
-
-    @override
-    def sample(self, random_state: np.random.RandomState) -> Point:
-        return Point(int(random_state.randint(10)), "issued")
-
-    @override
-    def candidates_equal(self, left_candidate: Point, right_candidate: Point) -> bool:
-        return left_candidate.zone == right_candidate.zone
 
 
 class CopyParent(VariationOperator[Point]):
