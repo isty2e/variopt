@@ -29,6 +29,8 @@ from ....kernel import (
 from ....problem import Problem
 from ....randomness import RandomSeed, RandomStateSnapshot
 from ....spaces import LeafPath
+from ..diagnostics import top_level_failure_from_failed_attempts
+from ..episode import finish_local_search
 from .neighborhood import (
     BoundaryT,
     DiscreteLeafSpace,
@@ -45,7 +47,6 @@ from .runtime.episodes import (
 from .runtime.prepared import (
     PreparedStructuredLocalSearchRuntime,
     prepare_structured_local_search_runtime,
-    structured_episode_attempt_batch,
 )
 from .runtime.search import sample_structured_discrete_neighborhood
 
@@ -211,14 +212,8 @@ class StructuredStochasticNeighborhoodKernel(
         current_success = current_attempt.single_success_or_none()
         if current_success is None:
             failed_attempts.append(current_attempt)
-            return structured_episode_attempt_batch(
-                success=None,
-                failed_attempts=failed_attempts,
-            )
+            return top_level_failure_from_failed_attempts(failed_attempts)
 
-        current_candidate = current_success.candidate
-        current_value = current_success.payload.value
-        current_score = current_success.payload.score
         evaluation_count = current_success.evaluation_count
         completed_steps = 0
         episode_max_steps = self._episode_max_steps(runtime=runtime, context=context)
@@ -232,7 +227,7 @@ class StructuredStochasticNeighborhoodKernel(
         while completed_steps < episode_max_steps:
             sampled_neighborhood = sample_structured_discrete_neighborhood(
                 runtime=runtime,
-                current_candidate=current_candidate,
+                current_candidate=current_success.candidate,
                 leaf_schedule=leaf_schedule,
                 random_state=episode_random_state,
                 max_neighbors_per_step=self.max_neighbors_per_step,
@@ -248,7 +243,7 @@ class StructuredStochasticNeighborhoodKernel(
                     budget_exhausted = True
                     break
                 proposed_candidate = space.replace_leaf_values_in_validated_candidate(
-                    current_candidate,
+                    current_success.candidate,
                     {move.path: move.replacement},
                 )
                 proposed_attempt = self._evaluate_candidate_attempt(
@@ -262,10 +257,8 @@ class StructuredStochasticNeighborhoodKernel(
                     failed_attempts.append(proposed_attempt)
                     continue
                 proposed_score = proposed_success.payload.score
-                if proposed_score < current_score:
-                    current_candidate = proposed_success.candidate
-                    current_value = proposed_success.payload.value
-                    current_score = proposed_score
+                if proposed_score < current_success.payload.score:
+                    current_success = proposed_success
                     completed_steps += 1
                     improved = True
                     break
@@ -286,29 +279,20 @@ class StructuredStochasticNeighborhoodKernel(
             else:
                 message = "no improving move found in the sampled discrete neighborhood"
 
-        refinement = None
-        if completed_steps > 0:
-            refinement = runtime.candidate_refinement(
-                source_candidate=proposal.candidate,
-                refined_candidate=current_candidate,
-            )
-
-        success = runtime.scalar_success(
-            proposal=proposal,
-            proposal_evaluation_spec=proposal_evaluation_spec,
-            candidate=current_candidate,
-            value=current_value,
+        return finish_local_search(
+            request=EvaluationRequest(
+                proposal=proposal, proposal_evaluation_spec=proposal_evaluation_spec
+            ),
+            selected=current_success,
+            space=runtime.neighborhood.space,
+            leaf_paths=runtime.neighborhood.leaf_paths,
             evaluation_count=evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
+            diagnostics=KernelDiagnostics(
                 backend="structured.local_search",
                 method="sampled_leafwise_first_improvement",
                 status=status,
                 message=message,
             ),
-            refinement=refinement,
-        )
-        return structured_episode_attempt_batch(
-            success=success,
             failed_attempts=failed_attempts,
         )
 

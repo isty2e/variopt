@@ -29,6 +29,8 @@ from ....kernel import (
 from ....problem import Problem
 from ....randomness import RandomSeed, RandomStateSnapshot
 from ....spaces import LeafPath
+from ..diagnostics import top_level_failure_from_failed_attempts
+from ..episode import finish_local_search
 from .neighborhood import (
     BoundaryT,
     DiscreteLeafSpace,
@@ -47,7 +49,6 @@ from .runtime.episodes import (
 from .runtime.prepared import (
     PreparedStructuredLocalSearchRuntime,
     prepare_structured_local_search_runtime,
-    structured_episode_attempt_batch,
 )
 from .runtime.search import run_structured_variable_neighborhood_stage_once
 
@@ -214,14 +215,8 @@ class StructuredVariableNeighborhoodKernel(
         current_success = current_attempt.single_success_or_none()
         if current_success is None:
             failed_attempts.append(current_attempt)
-            return structured_episode_attempt_batch(
-                success=None,
-                failed_attempts=failed_attempts,
-            )
+            return top_level_failure_from_failed_attempts(failed_attempts)
 
-        current_candidate = current_success.candidate
-        current_value = current_success.payload.value
-        current_score = current_success.payload.score
         evaluation_count = current_success.evaluation_count
         completed_steps = 0
         episode_max_steps = self._episode_max_steps(runtime=runtime, context=context)
@@ -235,8 +230,8 @@ class StructuredVariableNeighborhoodKernel(
             stage_attempt = run_structured_variable_neighborhood_stage_once(
                 stage=self.stages[current_stage_index],
                 runtime=runtime,
-                candidate=current_candidate,
-                current_score=current_score,
+                candidate=current_success.candidate,
+                current_score=current_success.payload.score,
                 leaf_schedule=leaf_schedule,
                 proposal_evaluation_spec=proposal_evaluation_spec,
                 random_state=episode_random_state,
@@ -246,9 +241,7 @@ class StructuredVariableNeighborhoodKernel(
             failed_attempts.extend(stage_attempt.failed_attempts)
 
             if stage_attempt.improved_success is not None:
-                current_candidate = stage_attempt.improved_success.candidate
-                current_value = stage_attempt.improved_success.payload.value
-                current_score = stage_attempt.improved_success.payload.score
+                current_success = stage_attempt.improved_success
                 completed_steps += 1
                 current_stage_index = 0
                 continue
@@ -257,12 +250,6 @@ class StructuredVariableNeighborhoodKernel(
                 stage_attempt.budget_exhausted
                 or current_stage_index == len(self.stages) - 1
             ):
-                refinement = None
-                if completed_steps > 0:
-                    refinement = runtime.candidate_refinement(
-                        source_candidate=proposal.candidate,
-                        refined_candidate=current_candidate,
-                    )
                 terminal_message = stage_attempt.terminal_message
                 if not stage_attempt.budget_exhausted:
                     terminal_message = (
@@ -270,50 +257,40 @@ class StructuredVariableNeighborhoodKernel(
                         + " after exhausting the configured variable-neighborhood stages"
                     )
 
-                success = runtime.scalar_success(
-                    proposal=proposal,
-                    proposal_evaluation_spec=proposal_evaluation_spec,
-                    candidate=current_candidate,
-                    value=current_value,
+                return finish_local_search(
+                    request=EvaluationRequest(
+                        proposal=proposal,
+                        proposal_evaluation_spec=proposal_evaluation_spec,
+                    ),
+                    selected=current_success,
+                    space=runtime.neighborhood.space,
+                    leaf_paths=runtime.neighborhood.leaf_paths,
                     evaluation_count=evaluation_count,
-                    kernel_diagnostics=KernelDiagnostics(
+                    diagnostics=KernelDiagnostics(
                         backend="structured.local_search",
                         method="variable_neighborhood_search",
                         status=stage_attempt.terminal_status,
                         message=terminal_message,
                     ),
-                    refinement=refinement,
-                )
-                return structured_episode_attempt_batch(
-                    success=success,
                     failed_attempts=failed_attempts,
                 )
 
             current_stage_index += 1
 
-        refinement = None
-        if completed_steps > 0:
-            refinement = runtime.candidate_refinement(
-                source_candidate=proposal.candidate,
-                refined_candidate=current_candidate,
-            )
-
-        success = runtime.scalar_success(
-            proposal=proposal,
-            proposal_evaluation_spec=proposal_evaluation_spec,
-            candidate=current_candidate,
-            value=current_value,
+        return finish_local_search(
+            request=EvaluationRequest(
+                proposal=proposal, proposal_evaluation_spec=proposal_evaluation_spec
+            ),
+            selected=current_success,
+            space=runtime.neighborhood.space,
+            leaf_paths=runtime.neighborhood.leaf_paths,
             evaluation_count=evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
+            diagnostics=KernelDiagnostics(
                 backend="structured.local_search",
                 method="variable_neighborhood_search",
                 status=KernelStatus.STOPPED,
                 message="max_steps reached before variable-neighborhood termination",
             ),
-            refinement=refinement,
-        )
-        return structured_episode_attempt_batch(
-            success=success,
             failed_attempts=failed_attempts,
         )
 

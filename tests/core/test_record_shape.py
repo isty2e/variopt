@@ -185,6 +185,7 @@ def test_builtin_refined_record_uses_space_owned_equality() -> None:
     refinement = CandidateRefinement(
         source_candidate=source,
         refined_candidate=SpaceOwnedEqualityCandidate(1),
+        changed_leaf_paths=(),
     )
 
     success = EvaluationSuccess(

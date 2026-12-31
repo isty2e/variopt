@@ -14,6 +14,7 @@ from ....artifacts import (
     EvaluationSuccess,
     Observation,
     Proposal,
+    materialize_success_records,
 )
 from ....distance import require_valid_distance
 from ....diversity import DiversityMetric
@@ -731,11 +732,13 @@ class CSAOptimizer(
         ],
     ) -> CSAEngineState[CandidateT]:
         evaluations: list[CSAProposalEvaluation[CandidateT]] = []
-        for success in successes:
+        for success, observation in zip(
+            successes, materialize_success_records(successes), strict=True
+        ):
             refinement = success.refinement
             evaluations.append(
                 CSAProposalEvaluation(
-                    observation=success.payload,
+                    observation=observation,
                     evaluation_count=success.evaluation_count,
                     refinement_changed_leaf_paths=(
                         None if refinement is None else refinement.changed_leaf_paths

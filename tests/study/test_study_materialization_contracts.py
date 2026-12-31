@@ -36,6 +36,7 @@ from variopt.artifacts import (
     KernelStatus,
     ObservationPayload,
 )
+from variopt.artifacts.alignment import validate_aligned_attempts
 from variopt.evaluators import SequentialEvaluator
 from variopt.execution import EXACT_ASYNC_EXECUTION_MODEL, STALE_ASYNC_EXECUTION_MODEL
 from variopt.study.common import validate_materialized_attempts
@@ -133,7 +134,13 @@ class CorruptingObservationMaterializer(
                 materialized_attempts,
                 lambda success: EvaluationSuccess(
                     request=success.request,
-                    payload=success.payload,
+                    payload=Observation(
+                        request=success.request,
+                        candidate=success.candidate,
+                        value=success.payload.value,
+                        score=success.payload.score,
+                        elapsed_seconds=success.payload.elapsed_seconds,
+                    ),
                     evaluation_count=success.evaluation_count,
                     kernel_diagnostics=success.kernel_diagnostics,
                 ),
@@ -331,6 +338,43 @@ def test_validate_materialized_attempts_rejects_contract_violations(
 
     with pytest.raises(exception_type, match=message):
         validate_materialized_attempts(source_attempts, materialized_attempts)
+
+
+def test_receiving_space_owns_feedback_projection_after_revalidation() -> None:
+    source = _metadata_rich_source_attempts()
+    original = source.successes[0]
+    record = Observation(
+        request=original.request,
+        candidate=original.candidate,
+        value=original.payload.value,
+        score=original.payload.score,
+    )
+    # The producer collapses points 1 and 2. Only the receiver can tell that
+    # this record addresses the evaluated point rather than the issued one.
+    loose = original.with_payload(
+        record, candidate_equal=lambda left_candidate, right_candidate: True
+    )
+    incoming = EvaluationAttemptBatch(attempts=(loose, *source.failures))
+    assert loose.as_record_success().payload.request.candidate == 2
+    space = IntegerSpace(0, 10)
+    issued = EvaluationRequest(proposal=original.source_proposal)
+    for validated in (
+        validate_aligned_attempts(
+            (issued, source.failures[0].request),
+            incoming,
+            candidate_equal=space.candidates_equal,
+        ),
+        validate_materialized_attempts(
+            source,
+            incoming,
+            candidate_equal=space.candidates_equal,
+        ),
+    ):
+        feedback = validated.successes[0].as_record_success()
+        assert feedback.payload.request.candidate == 1
+        assert feedback.payload.candidate == 2
+        assert feedback.evaluation_count == 3
+        assert validated.failures[0] is source.failures[0]
 
 
 def test_sync_step_rejects_materializer_slot_drop() -> None:

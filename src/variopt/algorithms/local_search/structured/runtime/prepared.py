@@ -1,15 +1,13 @@
 """Prepared runtime objects for structured local-search kernels."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Generic
 
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from .....artifacts import (
-    CandidateRefinement,
     EvaluationAttemptBatch,
-    EvaluationRequest,
     EvaluationSuccess,
     KernelDiagnostics,
     KernelStatus,
@@ -23,10 +21,6 @@ from .....kernel import (
     ProposalLocalSearchContext,
 )
 from .....spaces import LeafPath
-from ...diagnostics import (
-    diagnostics_with_failed_attempts,
-    top_level_failure_from_failed_attempts,
-)
 from ..neighborhood import (
     BoundaryT,
     DiscreteLeafSpace,
@@ -47,49 +41,6 @@ def _as_local_search_context(
         raise TypeError(msg)
 
     return hint
-
-
-def structured_episode_attempt_batch(
-    *,
-    success: EvaluationSuccess[StructuredCandidateT, ObservationPayload] | None,
-    failed_attempts: Sequence[
-        EvaluationAttemptBatch[StructuredCandidateT, ObservationPayload]
-    ],
-) -> EvaluationAttemptBatch[StructuredCandidateT, ObservationPayload]:
-    """Build one structured local-search episode attempt batch.
-
-    Parameters
-    ----------
-    success : EvaluationSuccess[StructuredCandidateT, ObservationPayload] | None
-        Terminal successful attempt selected by the local-search episode, or
-        ``None`` when no candidate evaluation succeeded.
-    failed_attempts : Sequence[EvaluationAttemptBatch[StructuredCandidateT, ObservationPayload]]
-        One-request failed evaluator attempts in encounter order.
-
-    Returns
-    -------
-    EvaluationAttemptBatch[StructuredCandidateT, ObservationPayload]
-        One top-level attempt slot for the original proposal. Inner failed
-        local-search attempts are summarized in successful kernel diagnostics;
-        if the episode has no success, the representative failed attempt keeps
-        the total failed evaluation cost.
-    """
-    if success is not None:
-        fallback_diagnostics = None
-        if success.kernel_diagnostics is None and len(failed_attempts) > 0:
-            fallback_diagnostics = KernelDiagnostics(
-                backend="structured.local_search",
-            )
-        diagnostics = diagnostics_with_failed_attempts(
-            success.kernel_diagnostics,
-            failed_attempts,
-            fallback_diagnostics=fallback_diagnostics,
-        )
-        return EvaluationAttemptBatch(
-            attempts=(success.with_kernel_diagnostics(diagnostics),),
-        )
-
-    return top_level_failure_from_failed_attempts(failed_attempts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,46 +202,26 @@ class PreparedStructuredLocalSearchRuntime(
         ValueError
             If the runner returns anything other than exactly one attempt.
         """
-        local_attempt = self.runner(
-            ProposalBatchQuery(
-                problem=self.query.problem,
-                proposals=(proposal,),
-                execution_resources=self.query.execution_resources,
-                proposal_evaluation_specs=(
-                    None
-                    if proposal_evaluation_spec is None
-                    else (proposal_evaluation_spec,)
-                ),
-                evaluation_budget=self.query.evaluation_budget,
-            ),
+        local_attempt = self.evaluate_candidate_attempt(
+            candidate=proposal.candidate,
+            proposal=proposal,
+            proposal_evaluation_spec=proposal_evaluation_spec,
         )
-        if local_attempt.attempt_count != 1:
-            msg = "kernel runner must return exactly one attempt for one proposal"
-            raise ValueError(msg)
-
         local_success = local_attempt.single_success_or_none()
         if local_success is None:
             return local_attempt
 
-        success = EvaluationSuccess[
-            StructuredCandidateT,
-            ObservationPayload,
-        ].from_scalar_observation(
-            observation=local_success.scalar_observation(),
-            request=local_success.request,
-            evaluation_count=local_success.evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
-                backend="structured.local_search",
-                method=method,
-                status=KernelStatus.STOPPED,
-                message="local search disabled by run-method context",
-            ),
-            refinement=local_success.refinement,
-            candidate_equal=self.query.problem.space.candidates_equal,
-        )
-        return structured_episode_attempt_batch(
-            success=success,
-            failed_attempts=(),
+        return EvaluationAttemptBatch(
+            attempts=(
+                local_success.with_kernel_diagnostics(
+                    KernelDiagnostics(
+                        backend="structured.local_search",
+                        method=method,
+                        status=KernelStatus.STOPPED,
+                        message="local search disabled by run-method context",
+                    )
+                ),
+            )
         )
 
     def proposal_context(
@@ -407,99 +338,6 @@ class PreparedStructuredLocalSearchRuntime(
             ordered_schedule.append((path, leaf_space))
 
         return tuple(ordered_schedule)
-
-    def candidate_refinement(
-        self,
-        *,
-        source_candidate: StructuredCandidateT,
-        refined_candidate: StructuredCandidateT,
-    ) -> CandidateRefinement[StructuredCandidateT] | None:
-        """Return candidate-refinement provenance for a changed candidate.
-
-        Parameters
-        ----------
-        source_candidate : StructuredCandidateT
-            Candidate before structured local-search refinement.
-        refined_candidate : StructuredCandidateT
-            Candidate returned by structured local-search refinement.
-
-        Returns
-        -------
-        CandidateRefinement[StructuredCandidateT] | None
-            Refinement payload with changed leaf paths, or ``None`` when the
-            source and refined candidates have identical structured leaf values.
-        """
-        space = self.neighborhood.space
-        space.validate(source_candidate)
-        space.validate(refined_candidate)
-        changed_leaf_paths = tuple(
-            path
-            for path in self.neighborhood.leaf_paths
-            if space.leaf_value_at_validated_path(source_candidate, path)
-            != space.leaf_value_at_validated_path(refined_candidate, path)
-        )
-        if len(changed_leaf_paths) == 0:
-            return None
-
-        return CandidateRefinement(
-            source_candidate=source_candidate,
-            refined_candidate=refined_candidate,
-            changed_leaf_paths=changed_leaf_paths,
-        )
-
-    def scalar_success(
-        self,
-        *,
-        proposal: Proposal[StructuredCandidateT],
-        proposal_evaluation_spec: ProposalEvaluationSpec | None,
-        candidate: StructuredCandidateT,
-        value: float,
-        evaluation_count: int,
-        refinement: CandidateRefinement[StructuredCandidateT] | None = None,
-        kernel_diagnostics: KernelDiagnostics | None = None,
-    ) -> EvaluationSuccess[StructuredCandidateT, ObservationPayload]:
-        """Build a canonical scalar success for a structured kernel result.
-
-        Parameters
-        ----------
-        proposal : Proposal[StructuredCandidateT]
-            Original proposal whose id should be preserved for the kernel result.
-        proposal_evaluation_spec : ProposalEvaluationSpec | None
-            Optional proposal-local evaluation metadata to preserve.
-        candidate : StructuredCandidateT
-            Candidate whose scalar payload is reported by the result.
-        value : float
-            Raw scalar objective value.
-        evaluation_count : int
-            Logical evaluation cost accumulated by the kernel episode.
-        refinement : CandidateRefinement[StructuredCandidateT] | None, optional
-            Optional provenance from the original proposal candidate to
-            ``candidate``.
-        kernel_diagnostics : KernelDiagnostics | None, optional
-            Optional diagnostics emitted by the kernel episode.
-
-        Returns
-        -------
-        EvaluationSuccess[StructuredCandidateT, ObservationPayload]
-            Request-owned success with request-free scalar payload.
-        """
-        return EvaluationSuccess(
-            request=EvaluationRequest(
-                proposal=Proposal(
-                    candidate=candidate,
-                    proposal_id=proposal.proposal_id,
-                ),
-                proposal_evaluation_spec=proposal_evaluation_spec,
-            ),
-            payload=ObservationPayload.from_objective_value(
-                value=value,
-                direction=self.query.problem.direction,
-            ),
-            evaluation_count=evaluation_count,
-            refinement=refinement,
-            kernel_diagnostics=kernel_diagnostics,
-            candidate_equal=self.query.problem.space.candidates_equal,
-        )
 
 
 def prepare_structured_local_search_runtime(

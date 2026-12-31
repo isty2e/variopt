@@ -20,6 +20,7 @@ from ..artifacts import (
     Trace,
     TraceEvent,
 )
+from ..artifacts.alignment import revalidate_successes
 from ..artifacts.attempts import MaterializableEvaluationPayload
 from ..artifacts.records import (
     RequestAlignedEvaluationRecord,
@@ -426,8 +427,8 @@ def validate_materialized_attempts(
     materialized_attempts: EvaluationAttemptBatch[CandidateT, StudyRecordT],
     *,
     candidate_equal: CandidateEquality[CandidateT] | None = None,
-) -> None:
-    """Reject materialized batches that mutate attempt-slot semantics.
+) -> EvaluationAttemptBatch[CandidateT, StudyRecordT]:
+    """Validate a materialized batch and bind the feedback records to the space.
 
     Parameters
     ----------
@@ -438,6 +439,11 @@ def validate_materialized_attempts(
     candidate_equal : CandidateEquality[CandidateT] | None, optional
         Explicit candidate equality predicate used to revalidate refinement and
         request-aligned record payloads.
+
+    Returns
+    -------
+    EvaluationAttemptBatch[CandidateT, StudyRecordT]
+        Record slots revalidated under the receiving space's equality rule.
 
     Raises
     ------
@@ -461,15 +467,13 @@ def validate_materialized_attempts(
             continue
 
         if type(source_attempt) is EvaluationSuccess:
-            _validate_materialized_success_slot(
-                source_attempt,
-                materialized_attempt,
-                candidate_equal=candidate_equal,
-            )
+            _validate_materialized_success_slot(source_attempt, materialized_attempt)
             continue
 
         msg = "source attempt batch contains an unknown attempt variant"
         raise TypeError(msg)
+
+    return revalidate_successes(materialized_attempts, candidate_equal=candidate_equal)
 
 
 def _validate_materialized_failure_slot(
@@ -499,8 +503,6 @@ def _validate_materialized_success_slot(
     source_success: EvaluationSuccess[CandidateT, StudyPayloadT],
     materialized_attempt: EvaluationSuccess[CandidateT, StudyRecordT]
     | EvaluationFailure[CandidateT],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
 ) -> None:
     if type(materialized_attempt) is not EvaluationSuccess:
         msg = "materialized attempt batch must preserve success slots"
@@ -525,15 +527,6 @@ def _validate_materialized_success_slot(
     if not is_request_aligned_record(materialized_attempt.payload):
         msg = "materialized success payload must be a request-aligned record"
         raise TypeError(msg)
-
-    _ = EvaluationSuccess(
-        request=materialized_attempt.request,
-        payload=materialized_attempt.payload,
-        evaluation_count=materialized_attempt.evaluation_count,
-        refinement=materialized_attempt.refinement,
-        kernel_diagnostics=materialized_attempt.kernel_diagnostics,
-        candidate_equal=candidate_equal,
-    )
 
 
 def trace_value_for_records(

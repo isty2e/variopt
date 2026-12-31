@@ -8,7 +8,11 @@ from typing_extensions import Self, TypeVar
 
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
-from ..spaces.equality import CandidateEquality, require_candidate_match
+from ..spaces.equality import (
+    CandidateEquality,
+    candidates_match,
+    require_candidate_match,
+)
 from ..typevars import CandidateT
 from .diagnostics import KernelDiagnostics
 from .records import (
@@ -38,10 +42,6 @@ MaterializerRecordT_co = TypeVar(
     covariant=True,
 )
 ScalarObservationCandidateT = TypeVar("ScalarObservationCandidateT")
-_ScalarObservationViewCandidateT_co = TypeVar(
-    "_ScalarObservationViewCandidateT_co",
-    covariant=True,
-)
 MaterializableEvaluationPayload: TypeAlias = (
     ObservationPayload
     | ObjectiveVectorPayload
@@ -49,37 +49,29 @@ MaterializableEvaluationPayload: TypeAlias = (
 )
 
 
-class _ScalarObservationView(Protocol[_ScalarObservationViewCandidateT_co]):
-    """Structural scalar-observation view needed by success normalization."""
-
-    @property
-    def request(self) -> EvaluationRequest[_ScalarObservationViewCandidateT_co]:
-        """Return the canonical request owned by the observation."""
-        ...
-
-    @property
-    def value(self) -> float:
-        """Return the raw scalar objective value."""
-        ...
-
-    @property
-    def score(self) -> float:
-        """Return the canonical minimization score."""
-        ...
-
-    @property
-    def elapsed_seconds(self) -> float | None:
-        """Return the optional wall-clock runtime."""
-        ...
-
-
 @dataclass(frozen=True, slots=True)
-class UnvalidatedRefinementCandidate:
-    """Sentinel for refinement pairs that have not been revalidated."""
+class ValidatedSuccessAlignment(Generic[CandidateT]):
+    """Evidence for a specific request, refinement and record after validation.
+
+    Attributes
+    ----------
+    request : EvaluationRequest[CandidateT]
+        Evaluated request. This owner survives transport even when two scalar
+        candidates cease to share object identity.
+    refinement : CandidateRefinement[CandidateT] | None
+        Checked relation between the issued and evaluated candidates.
+    record : RequestAlignedEvaluationRecord[CandidateT] | None
+        Checked payload when it already contains a request.
+    projects_source : bool
+        Whether the record can be returned directly as feedback for the source.
+    """
+
+    request: EvaluationRequest[CandidateT]
+    refinement: CandidateRefinement[CandidateT] | None
+    record: RequestAlignedEvaluationRecord[CandidateT] | None
+    projects_source: bool
 
 
-_UNVALIDATED_REFINEMENT_CANDIDATE = UnvalidatedRefinementCandidate()
-ValidatedRefinementCandidate: TypeAlias = CandidateT | UnvalidatedRefinementCandidate
 EvaluationSuccessPickleState: TypeAlias = tuple[
     EvaluationRequest[CandidateT],
     PayloadT_co,
@@ -87,10 +79,7 @@ EvaluationSuccessPickleState: TypeAlias = tuple[
     CandidateRefinement[CandidateT] | None,
     KernelDiagnostics | None,
     bool,
-    EvaluationRequest[CandidateT] | None,
-    CandidateRefinement[CandidateT] | None,
-    EvaluationRequest[CandidateT] | None,
-    CandidateRefinement[CandidateT] | None,
+    ValidatedSuccessAlignment[CandidateT] | None,
 ]
 
 
@@ -342,7 +331,7 @@ type.__setattr__(
 )
 
 
-@dataclass(frozen=True, slots=True, init=False)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_co]):
     """Successful evaluation attempt for one concrete request.
 
@@ -351,7 +340,7 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
     request : EvaluationRequest[CandidateT]
         Canonical request whose candidate produced ``payload``.
     payload : PayloadT
-        Request-free successful evaluation payload.
+        Evaluation payload or a record of the same evaluated point.
     evaluation_count : int, default=1
         Logical evaluation cost consumed by the successful attempt.
     refinement : CandidateRefinement[CandidateT] | None, optional
@@ -366,10 +355,10 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
 
     Notes
     -----
-    Payload ownership is enforced at the request-aligned compatibility boundary.
-    Request-free payloads such as ``ObservationPayload`` and protocol payloads
-    are allowed to remain structural; materializers own conversion into
-    request-aligned feedback records before run-method assimilation.
+    A record must name the evaluated candidate. Its request may point to the
+    source or to the evaluated point, with the same proposal ID and evaluation
+    spec. Feedback uses the source proposal. Custom record types must already
+    supply it because only the built-in records can be projected automatically.
     """
 
     request: EvaluationRequest[CandidateT]
@@ -390,116 +379,20 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         repr=False,
         compare=False,
     )
-    _validated_request_candidate: ValidatedRefinementCandidate[CandidateT] = field(
-        default=_UNVALIDATED_REFINEMENT_CANDIDATE,
-        repr=False,
-        compare=False,
-    )
-    _validated_refined_candidate: ValidatedRefinementCandidate[CandidateT] = field(
-        default=_UNVALIDATED_REFINEMENT_CANDIDATE,
-        repr=False,
-        compare=False,
-    )
-    _validated_payload_request_candidate: ValidatedRefinementCandidate[CandidateT] = (
-        field(
-            default=_UNVALIDATED_REFINEMENT_CANDIDATE,
-            repr=False,
-            compare=False,
-        )
-    )
-    _validated_refinement_source_candidate: ValidatedRefinementCandidate[CandidateT] = (
-        field(
-            default=_UNVALIDATED_REFINEMENT_CANDIDATE,
-            repr=False,
-            compare=False,
-        )
+    _alignment: ValidatedSuccessAlignment[CandidateT] | None = field(
+        default=None, repr=False, compare=False
     )
 
-    def __init__(
-        self,
-        *,
-        request: EvaluationRequest[CandidateT],
-        payload: PayloadT_co,
-        evaluation_count: int = 1,
-        refinement: CandidateRefinement[CandidateT] | None = None,
-        kernel_diagnostics: KernelDiagnostics | None = None,
-        candidate_equal: CandidateEquality[CandidateT] | None = None,
-        _candidate_equal: CandidateEquality[CandidateT] | None = None,
-        _candidate_equal_required: bool = False,
-        _validated_request_candidate: ValidatedRefinementCandidate[
-            CandidateT
-        ] = _UNVALIDATED_REFINEMENT_CANDIDATE,
-        _validated_refined_candidate: ValidatedRefinementCandidate[
-            CandidateT
-        ] = _UNVALIDATED_REFINEMENT_CANDIDATE,
-        _validated_payload_request_candidate: ValidatedRefinementCandidate[
-            CandidateT
-        ] = _UNVALIDATED_REFINEMENT_CANDIDATE,
-        _validated_refinement_source_candidate: ValidatedRefinementCandidate[
-            CandidateT
-        ] = _UNVALIDATED_REFINEMENT_CANDIDATE,
+    def __post_init__(
+        self, candidate_equal: CandidateEquality[CandidateT] | None
     ) -> None:
-        """Create one successful request-owned attempt artifact.
-
-        Parameters
-        ----------
-        request : EvaluationRequest[CandidateT]
-            Canonical request whose candidate produced ``payload``.
-        payload : PayloadT
-            Request-free successful evaluation payload.
-        evaluation_count : int, default=1
-            Logical evaluation cost consumed by the attempt.
-        refinement : CandidateRefinement[CandidateT] | None, optional
-            Optional refinement provenance to validate against ``request``.
-        kernel_diagnostics : KernelDiagnostics | None, optional
-            Optional kernel diagnostics for this successful attempt.
-        candidate_equal : CandidateEquality[CandidateT] | None, optional
-            Explicit equality predicate for refinement alignment.
-        """
-        effective_candidate_equal = candidate_equal
-        if effective_candidate_equal is None:
-            effective_candidate_equal = _candidate_equal
-
+        """Check candidate ownership before any record can lose its request."""
         object.__setattr__(self, "__orig_class__", None)
-        object.__setattr__(self, "request", request)
-        object.__setattr__(self, "payload", payload)
-        object.__setattr__(self, "evaluation_count", evaluation_count)
-        object.__setattr__(self, "refinement", refinement)
-        object.__setattr__(self, "kernel_diagnostics", kernel_diagnostics)
-        object.__setattr__(self, "_candidate_equal", effective_candidate_equal)
-        object.__setattr__(
-            self,
-            "_candidate_equal_required",
-            _candidate_equal_required or effective_candidate_equal is not None,
-        )
-        object.__setattr__(
-            self,
-            "_validated_request_candidate",
-            _validated_request_candidate,
-        )
-        object.__setattr__(
-            self,
-            "_validated_refined_candidate",
-            _validated_refined_candidate,
-        )
-        object.__setattr__(
-            self,
-            "_validated_payload_request_candidate",
-            _validated_payload_request_candidate,
-        )
-        object.__setattr__(
-            self,
-            "_validated_refinement_source_candidate",
-            _validated_refinement_source_candidate,
-        )
-        self._validate(candidate_equal=effective_candidate_equal)
+        if candidate_equal is not None:
+            object.__setattr__(self, "_candidate_equal", candidate_equal)
+            object.__setattr__(self, "_candidate_equal_required", True)
+            object.__setattr__(self, "_alignment", None)
 
-    def _validate(
-        self,
-        *,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Validate request ownership, accounting, and refinement alignment."""
         if type(self.request) is not EvaluationRequest:
             msg = "request must be an EvaluationRequest"
             raise TypeError(msg)
@@ -520,239 +413,92 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             raise TypeError(msg)
 
         refinement = self.refinement
-        if refinement is not None:
-            if not _is_candidate_refinement(refinement):
-                msg = "refinement must be a CandidateRefinement"
-                raise TypeError(msg)
-
-            if (
-                not self._refinement_alignment_is_prevalidated()
-                and candidate_equal is None
-                and self._candidate_equal_required
-            ):
-                msg = (
-                    "candidate_equal is required to revalidate refinement alignment "
-                    "after changing an explicitly compared success"
-                )
-                raise TypeError(msg)
-
-        payload = self.payload
-        if is_request_aligned_record(payload):
-            self._validate_record_payload_alignment(
-                payload,
-                candidate_equal=candidate_equal,
-            )
-        else:
-            self._clear_payload_source_alignment()
-
-        if refinement is None:
-            object.__setattr__(
-                self,
-                "_validated_request_candidate",
-                _UNVALIDATED_REFINEMENT_CANDIDATE,
-            )
-            object.__setattr__(
-                self,
-                "_validated_refined_candidate",
-                _UNVALIDATED_REFINEMENT_CANDIDATE,
-            )
-            return
-
-        if self._refinement_alignment_is_prevalidated():
-            return
-
-        require_matching_refined_candidate(
-            record_candidate=self.request.candidate,
-            refined_candidate=refinement.refined_candidate,
-            mismatch_message=(
-                "refinement refined_candidate must match the success request candidate"
-            ),
-            candidate_equal=candidate_equal,
-        )
-        object.__setattr__(
-            self,
-            "_validated_request_candidate",
-            self.request.candidate,
-        )
-        object.__setattr__(
-            self,
-            "_validated_refined_candidate",
-            refinement.refined_candidate,
-        )
-
-    def _refinement_alignment_is_prevalidated(self) -> bool:
-        """Return whether the current request/refinement pair was validated."""
-        return (
-            self.refinement is not None
-            and self._validated_request_candidate
-            is not _UNVALIDATED_REFINEMENT_CANDIDATE
-            and self._validated_refined_candidate
-            is not _UNVALIDATED_REFINEMENT_CANDIDATE
-            and self._validated_request_candidate is self.request.candidate
-            and self._validated_refined_candidate is self.refinement.refined_candidate
-        )
-
-    def _payload_source_alignment_is_prevalidated(
-        self,
-        payload_request: EvaluationRequest[CandidateT],
-    ) -> bool:
-        """Return whether the current payload source pair was validated."""
-        return (
-            self.refinement is not None
-            and self._validated_payload_request_candidate
-            is not _UNVALIDATED_REFINEMENT_CANDIDATE
-            and self._validated_refinement_source_candidate
-            is not _UNVALIDATED_REFINEMENT_CANDIDATE
-            and self._validated_payload_request_candidate is payload_request.candidate
-            and self._validated_refinement_source_candidate
-            is self.refinement.source_candidate
-        )
-
-    def _store_payload_source_alignment(
-        self,
-        payload_request: EvaluationRequest[CandidateT],
-    ) -> None:
-        """Cache successful payload-source refinement validation."""
-        if self.refinement is None:
-            self._clear_payload_source_alignment()
-            return
-
-        object.__setattr__(
-            self,
-            "_validated_payload_request_candidate",
-            payload_request.candidate,
-        )
-        object.__setattr__(
-            self,
-            "_validated_refinement_source_candidate",
-            self.refinement.source_candidate,
-        )
-
-    def _clear_payload_source_alignment(self) -> None:
-        """Clear cached payload-source refinement validation."""
-        object.__setattr__(
-            self,
-            "_validated_payload_request_candidate",
-            _UNVALIDATED_REFINEMENT_CANDIDATE,
-        )
-        object.__setattr__(
-            self,
-            "_validated_refinement_source_candidate",
-            _UNVALIDATED_REFINEMENT_CANDIDATE,
-        )
-
-    def _validate_record_payload_alignment(
-        self,
-        payload: object,
-        *,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Require a request-aligned payload to belong to this success request."""
-        if not _is_request_aligned_payload_in_candidate_domain(
-            payload,
-            self.request.candidate,
-        ):
-            msg = "success payload must be request-aligned"
+        if refinement is not None and type(refinement) is not CandidateRefinement:
+            msg = "refinement must be a CandidateRefinement"
             raise TypeError(msg)
 
-        if payload.candidate is not self.request.candidate:
-            require_candidate_match(
-                left_candidate=payload.candidate,
-                right_candidate=self.request.candidate,
-                mismatch_message=(
-                    "success payload candidate must match the success request candidate"
-                ),
-                candidate_equal=candidate_equal,
+        record = (
+            self.payload
+            if _is_request_aligned_payload_in_candidate_domain(
+                self.payload, self.candidate
             )
-
-        if payload.request is self.request:
-            self._clear_payload_source_alignment()
+            else None
+        )
+        if refinement is None and record is None:
+            object.__setattr__(self, "_alignment", None)
             return
 
-        if not _is_evaluation_request_in_candidate_domain(
-            payload.request,
-            self.request.candidate,
+        prior = self._alignment
+        same_relation = (
+            prior is not None
+            and prior.request is self.request
+            and prior.refinement is refinement
+        )
+        if same_relation and prior is not None and prior.record is record:
+            return
+
+        if (
+            self._candidate_equal is None
+            and self._candidate_equal_required
+            and ((refinement is not None and not same_relation) or record is not None)
         ):
-            msg = "success payload request must match the success request"
-            raise ValueError(msg)
-
-        if not self._payload_request_metadata_matches(payload.request):
-            msg = "success payload request must match the success request"
-            raise ValueError(msg)
-
-        self._validate_payload_request_refinement_source(
-            payload.request,
-            candidate_equal=candidate_equal,
-        )
-
-    def _payload_request_metadata_matches(
-        self,
-        payload_request: EvaluationRequest[CandidateT],
-    ) -> bool:
-        """Return whether a payload source request matches this request metadata."""
-        if payload_request.proposal_id != self.request.proposal_id:
-            return False
-
-        return (
-            payload_request.proposal_evaluation_spec
-            == self.request.proposal_evaluation_spec
-        )
-
-    def _validate_payload_request_refinement_source(
-        self,
-        payload_request: EvaluationRequest[CandidateT],
-        *,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Require payload source requests to match this refinement source."""
-        refinement = self.refinement
-        if refinement is None:
-            self._clear_payload_source_alignment()
-            return
-
-        if self._payload_source_alignment_is_prevalidated(payload_request):
-            return
-
-        if candidate_equal is None and self._candidate_equal_required:
-            msg = (
-                "candidate_equal is required to revalidate success payload "
-                "refinement source after changing an explicitly compared success"
-            )
+            msg = "candidate_equal is required to revalidate changed success alignment"
             raise TypeError(msg)
 
-        require_candidate_match(
-            left_candidate=refinement.source_candidate,
-            right_candidate=payload_request.candidate,
-            mismatch_message=(
-                "success payload request candidate must match refinement source "
-                "candidate"
-            ),
-            candidate_equal=candidate_equal,
-        )
-        self._store_payload_source_alignment(payload_request)
-
-    def _candidates_match(
-        self,
-        left_candidate: CandidateT,
-        right_candidate: CandidateT,
-    ) -> bool:
-        """Return whether two candidates match under this success contract."""
-        if left_candidate is right_candidate:
-            return True
-
-        mismatch_message = "candidate mismatch"
-        try:
-            require_candidate_match(
-                left_candidate=left_candidate,
-                right_candidate=right_candidate,
-                mismatch_message=mismatch_message,
+        if refinement is not None and not same_relation:
+            require_matching_refined_candidate(
+                record_candidate=self.candidate,
+                refined_candidate=refinement.refined_candidate,
+                mismatch_message="refinement refined_candidate must match the success request candidate",
                 candidate_equal=self._candidate_equal,
             )
-        except ValueError as exception:
-            if str(exception) != mismatch_message:
-                raise
-            return False
+
+        projects_source = record is not None and self._validate_record(record)
+        object.__setattr__(
+            self,
+            "_alignment",
+            ValidatedSuccessAlignment(
+                self.request, refinement, record, projects_source
+            ),
+        )
+
+    def _validate_record(
+        self, record: RequestAlignedEvaluationRecord[CandidateT]
+    ) -> bool:
+        """Accept a source or evaluated request; only the former is ready for feedback."""
+        if record.candidate is not self.candidate:
+            require_candidate_match(
+                left_candidate=record.candidate,
+                right_candidate=self.candidate,
+                mismatch_message="success payload candidate must match the success request candidate",
+                candidate_equal=self._candidate_equal,
+            )
+        request = record.request
+        if (
+            type(request) is not EvaluationRequest
+            or request.proposal_id != self.proposal_id
+            or request.proposal_evaluation_spec != self.request.proposal_evaluation_spec
+        ):
+            msg = "success payload request must match the success request"
+            raise ValueError(msg)
+
+        if self.refinement is not None:
+            if self._matches(request.candidate, self.refinement.source_candidate):
+                return True
+            if self._matches(request.candidate, self.candidate):
+                return False
+            msg = "success payload request candidate must match refinement source candidate or evaluated candidate"
+            raise ValueError(msg)
+
+        if not self._matches(request.candidate, self.candidate):
+            msg = "refinement is required when record request candidate differs from the evaluated candidate"
+            raise ValueError(msg)
         return True
+
+    def _matches(self, left: CandidateT, right: CandidateT) -> bool:
+        return left is right or candidates_match(
+            left, right, candidate_equal=self._candidate_equal
+        )
 
     @staticmethod
     def from_scalar_observation(
@@ -772,8 +518,8 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             Legacy scalar observation whose scalar value fields become the
             request-free payload.
         request : EvaluationRequest[CandidateT] | None, optional
-            Canonical request to own the resulting success. When omitted, a
-            observation's canonical request is reused.
+            Request at the evaluated point. If omitted, bind the observation's
+            ID and spec to its evaluated candidate.
         evaluation_count : int, default=1
             Logical evaluation cost consumed by the successful attempt.
         refinement : CandidateRefinement[CandidateT] | None, optional
@@ -788,15 +534,47 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         -------
         EvaluationSuccess[CandidateT, ObservationPayload]
             Canonical success carrying a request-free scalar payload.
+
+        Raises
+        ------
+        TypeError
+            If the input is not an observation or equality is ambiguous.
+        ValueError
+            If the observation's candidate, request or metadata contradicts
+            the supplied request or refinement.
         """
         _require_scalar_observation(observation)
-        return _success_from_scalar_observation(
-            observation=observation,
-            request=request,
+        success = EvaluationSuccess(
+            request=observation.request.at_candidate(observation.candidate)
+            if request is None
+            else request,
+            payload=observation,
             evaluation_count=evaluation_count,
             refinement=refinement,
             kernel_diagnostics=kernel_diagnostics,
             candidate_equal=candidate_equal,
+        )
+        return success.with_payload(
+            ObservationPayload(
+                value=observation.value,
+                score=observation.score,
+                elapsed_seconds=observation.elapsed_seconds,
+            )
+        )
+
+    @property
+    def source_proposal(self) -> Proposal[CandidateT]:
+        """Return the proposal before any evaluation-side transformation.
+
+        Returns
+        -------
+        Proposal[CandidateT]
+            Proposal to match against the issued slot and use for feedback.
+        """
+        if self.refinement is None:
+            return self.request.proposal
+        return Proposal(
+            candidate=self.refinement.source_candidate, proposal_id=self.proposal_id
         )
 
     @property
@@ -847,26 +625,43 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             If the success payload is not scalar.
         """
         payload = self.payload
-        if isinstance(payload, Observation):
+        if isinstance(payload, (Observation, ObservationPayload)):
             return Observation(
-                proposal=_projection_proposal_for_success(self),
+                proposal=self.source_proposal,
                 proposal_evaluation_spec=self.request.proposal_evaluation_spec,
                 candidate=self.request.candidate,
                 value=payload.value,
                 score=payload.score,
                 elapsed_seconds=payload.elapsed_seconds,
             )
-        if isinstance(payload, ObservationPayload):
-            return Observation(
-                proposal=_projection_proposal_for_success(self),
-                proposal_evaluation_spec=self.request.proposal_evaluation_spec,
-                candidate=self.request.candidate,
-                value=payload.value,
-                score=payload.score,
-                elapsed_seconds=payload.elapsed_seconds,
-            )
-
         msg = "success payload is not scalar"
+        raise TypeError(msg)
+
+    def vector_record(self) -> ObjectiveVectorRecord[CandidateT]:
+        """Project vector values at the evaluated point onto the issued proposal.
+
+        Returns
+        -------
+        ObjectiveVectorRecord[CandidateT]
+            Record with the original proposal ID and spec, evaluated candidate,
+            objective values, scores and elapsed time.
+
+        Raises
+        ------
+        TypeError
+            If the success does not carry a vector payload or record.
+        """
+        payload = self.payload
+        if isinstance(payload, (ObjectiveVectorPayload, ObjectiveVectorRecord)):
+            return ObjectiveVectorRecord(
+                proposal=self.source_proposal,
+                proposal_evaluation_spec=self.request.proposal_evaluation_spec,
+                candidate=self.candidate,
+                objective_values=payload.objective_values,
+                objective_scores=payload.objective_scores,
+                elapsed_seconds=payload.elapsed_seconds,
+            )
+        msg = "success payload is not vector-valued"
         raise TypeError(msg)
 
     def can_materialize_record_payload(
@@ -893,32 +688,14 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
         ):
             return False
 
-        if not self._candidates_match(payload.candidate, self.request.candidate):
-            return False
-
-        if payload.request is not self.request:
-            if payload.request.proposal_id != self.request.proposal_id:
-                return False
-
-            if (
-                payload.request.proposal_evaluation_spec
-                != self.request.proposal_evaluation_spec
-            ):
-                return False
-
-        refinement = self.refinement
-        if refinement is None:
-            return payload.request.candidate is self.request.candidate
-
-        if payload.request.candidate is refinement.source_candidate:
-            return True
-
-        if self._payload_source_alignment_is_prevalidated(payload.request):
-            return True
-
-        return self._candidates_match(
-            payload.request.candidate,
-            refinement.source_candidate,
+        if self._alignment is not None and self._alignment.record is payload:
+            return self._alignment.projects_source
+        return (
+            payload.request.proposal_id == self.proposal_id
+            and payload.request.proposal_evaluation_spec
+            == self.request.proposal_evaluation_spec
+            and self._matches(payload.candidate, self.candidate)
+            and self._matches(payload.request.candidate, self.source_proposal.candidate)
         )
 
     def with_payload(
@@ -954,13 +731,40 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             candidate_equal=candidate_equal,
             _candidate_equal=self._candidate_equal,
             _candidate_equal_required=self._candidate_equal_required,
-            _validated_request_candidate=self._validated_request_candidate,
-            _validated_refined_candidate=self._validated_refined_candidate,
-            _validated_payload_request_candidate=(
-                self._validated_payload_request_candidate
-            ),
-            _validated_refinement_source_candidate=(
-                self._validated_refinement_source_candidate
+            _alignment=self._alignment,
+        )
+
+    def as_record_success(
+        self,
+    ) -> "EvaluationSuccess[CandidateT, RequestAlignedEvaluationRecord[CandidateT]]":
+        """Materialize feedback from this success without new candidate evidence.
+
+        Returns
+        -------
+        EvaluationSuccess[CandidateT, RequestAlignedEvaluationRecord[CandidateT]]
+            The same evaluation with a record addressing the issued proposal.
+            Unlike an external replacement, this projection needs no new
+            candidate comparison after transport.
+
+        Raises
+        ------
+        TypeError
+            If the payload has no built-in projection and is not already a
+            record for the source proposal.
+        """
+        record = materialize_success_record(self)
+        # The projector either reused a validated source record or built it
+        # from these exact owners. Do not grant that trust to with_payload.
+        return EvaluationSuccess(
+            request=self.request,
+            payload=record,
+            evaluation_count=self.evaluation_count,
+            refinement=self.refinement,
+            kernel_diagnostics=self.kernel_diagnostics,
+            _candidate_equal=self._candidate_equal,
+            _candidate_equal_required=self._candidate_equal_required,
+            _alignment=ValidatedSuccessAlignment(
+                self.request, self.refinement, record, projects_source=True
             ),
         )
 
@@ -995,27 +799,11 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             candidate_equal=candidate_equal,
             _candidate_equal=self._candidate_equal,
             _candidate_equal_required=self._candidate_equal_required,
-            _validated_request_candidate=self._validated_request_candidate,
-            _validated_refined_candidate=self._validated_refined_candidate,
-            _validated_payload_request_candidate=(
-                self._validated_payload_request_candidate
-            ),
-            _validated_refinement_source_candidate=(
-                self._validated_refinement_source_candidate
-            ),
+            _alignment=self._alignment,
         )
 
     def _pickle_state(self) -> EvaluationSuccessPickleState[CandidateT, PayloadT_co]:
         """Return pickle state without serializing candidate equality callables."""
-        refinement_is_prevalidated = self._refinement_alignment_is_prevalidated()
-        validated_payload_request: EvaluationRequest[CandidateT] | None = None
-        if _is_request_aligned_payload_in_candidate_domain(
-            self.payload, self.request.candidate
-        ) and self._payload_source_alignment_is_prevalidated(self.payload.request):
-            validated_payload_request = self.payload.request
-
-        # Pickle memoizes the owners, but not every scalar candidate occurrence.
-        # Carry evidence for these owners, not scalar identity across processes.
         return (
             self.request,
             self.payload,
@@ -1023,112 +811,24 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
             self.refinement,
             self.kernel_diagnostics,
             self._candidate_equal_required,
-            self.request if refinement_is_prevalidated else None,
-            self.refinement if refinement_is_prevalidated else None,
-            validated_payload_request,
-            self.refinement if validated_payload_request is not None else None,
+            self._alignment,
         )
 
     def _restore_pickle_state(
         self,
         state: EvaluationSuccessPickleState[CandidateT, PayloadT_co],
     ) -> None:
-        """Restore pickle state emitted by :meth:`_pickle_state`."""
-        (
-            request,
-            payload,
-            evaluation_count,
-            refinement,
-            kernel_diagnostics,
-            candidate_equal_required,
-            validated_request,
-            validated_refinement,
-            validated_payload_request,
-            validated_source_refinement,
-        ) = state
-        request_candidate: ValidatedRefinementCandidate[CandidateT] = (
-            _UNVALIDATED_REFINEMENT_CANDIDATE
-        )
-        refined_candidate: ValidatedRefinementCandidate[CandidateT] = (
-            _UNVALIDATED_REFINEMENT_CANDIDATE
-        )
-        payload_request_candidate: ValidatedRefinementCandidate[CandidateT] = (
-            _UNVALIDATED_REFINEMENT_CANDIDATE
-        )
-        source_candidate: ValidatedRefinementCandidate[CandidateT] = (
-            _UNVALIDATED_REFINEMENT_CANDIDATE
-        )
-        if type(request) is EvaluationRequest and _is_candidate_refinement(refinement):
-            if validated_request is request and validated_refinement is refinement:
-                request_candidate = request.candidate
-                refined_candidate = refinement.refined_candidate
-
-            if (
-                _is_request_aligned_payload_in_candidate_domain(
-                    payload, request.candidate
-                )
-                and validated_payload_request is payload.request
-                and validated_source_refinement is refinement
-            ):
-                payload_request_candidate = payload.request.candidate
-                source_candidate = refinement.source_candidate
-
+        """Recheck accounting and reuse evidence only for the same owners."""
+        request, payload, cost, refinement, diagnostics, required, alignment = state
         self.__init__(
             request=request,
             payload=payload,
-            evaluation_count=evaluation_count,
+            evaluation_count=cost,
             refinement=refinement,
-            kernel_diagnostics=kernel_diagnostics,
-            _candidate_equal_required=candidate_equal_required,
-            _validated_request_candidate=request_candidate,
-            _validated_refined_candidate=refined_candidate,
-            _validated_payload_request_candidate=payload_request_candidate,
-            _validated_refinement_source_candidate=source_candidate,
+            kernel_diagnostics=diagnostics,
+            _candidate_equal_required=required,
+            _alignment=alignment,
         )
-
-
-def _success_from_scalar_observation(
-    *,
-    observation: _ScalarObservationView[ScalarObservationCandidateT],
-    request: EvaluationRequest[ScalarObservationCandidateT] | None = None,
-    evaluation_count: int = 1,
-    refinement: CandidateRefinement[ScalarObservationCandidateT] | None = None,
-    kernel_diagnostics: KernelDiagnostics | None = None,
-    candidate_equal: CandidateEquality[ScalarObservationCandidateT] | None = None,
-) -> EvaluationSuccess[ScalarObservationCandidateT, ObservationPayload]:
-    """Normalize a scalar observation into a request-owned success."""
-    scalar_payload = ObservationPayload(
-        value=observation.value,
-        score=observation.score,
-        elapsed_seconds=observation.elapsed_seconds,
-    )
-    if request is None:
-        success_request = observation.request
-        return EvaluationSuccess(
-            request=success_request,
-            payload=scalar_payload,
-            evaluation_count=evaluation_count,
-            refinement=refinement,
-            kernel_diagnostics=kernel_diagnostics,
-            candidate_equal=candidate_equal,
-        )
-
-    require_candidate_match(
-        left_candidate=request.candidate,
-        right_candidate=observation.request.candidate,
-        mismatch_message=(
-            "request candidate must match the scalar observation candidate"
-        ),
-        candidate_equal=candidate_equal,
-    )
-    return EvaluationSuccess(
-        request=request,
-        payload=scalar_payload,
-        evaluation_count=evaluation_count,
-        refinement=refinement,
-        kernel_diagnostics=kernel_diagnostics,
-        candidate_equal=candidate_equal,
-    )
 
 
 def _require_scalar_observation(observation: object) -> None:
@@ -1167,12 +867,6 @@ def _is_evaluation_failure(
     return type(attempt) is EvaluationFailure
 
 
-def _is_candidate_refinement(
-    refinement: CandidateRefinement[CandidateT] | None,
-) -> TypeGuard[CandidateRefinement[CandidateT]]:
-    return type(refinement) is CandidateRefinement
-
-
 def _is_request_aligned_payload_in_candidate_domain(
     payload: object,
     candidate: CandidateT,
@@ -1182,39 +876,9 @@ def _is_request_aligned_payload_in_candidate_domain(
     return is_request_aligned_record(payload)
 
 
-def _is_materializable_record_payload(
-    payload: object,
-    success: EvaluationSuccess[CandidateT, object],
-) -> TypeGuard[RequestAlignedEvaluationRecord[CandidateT]]:
-    return success.can_materialize_record_payload(payload)
-
-
-def _is_evaluation_request_in_candidate_domain(
-    request: object,
-    candidate: CandidateT,
-) -> TypeGuard[EvaluationRequest[CandidateT]]:
-    """Narrow an erased request generic after caller-side candidate alignment."""
-    _ = candidate
-    return type(request) is EvaluationRequest
-
-
-def _projection_proposal_for_success(
-    success: EvaluationSuccess[CandidateT, object],
-) -> Proposal[CandidateT]:
-    """Return the proposal used when projecting one success to a record."""
-    refinement = success.refinement
-    if refinement is None:
-        return success.request.proposal
-
-    return Proposal(
-        candidate=refinement.source_candidate,
-        proposal_id=success.proposal_id,
-    )
-
-
 def materialize_success_record(
     success: EvaluationSuccess[CandidateT, object],
-) -> RequestAlignedEvaluationRecord[object]:
+) -> RequestAlignedEvaluationRecord[CandidateT]:
     """Project one successful attempt into a request-aligned record.
 
     Parameters
@@ -1233,50 +897,16 @@ def materialize_success_record(
         If the payload cannot be projected into a request-aligned record.
     """
     payload = success.payload
-    projection_proposal = _projection_proposal_for_success(success)
-
     if type(payload) is ObservationPayload:
-        return Observation(
-            proposal=projection_proposal,
-            proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-            candidate=success.request.candidate,
-            value=payload.value,
-            score=payload.score,
-            elapsed_seconds=payload.elapsed_seconds,
-        )
-
-    if _is_materializable_record_payload(payload, success):
-        return payload
-
-    if type(payload) is Observation:
-        return Observation(
-            proposal=projection_proposal,
-            proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-            candidate=success.request.candidate,
-            value=payload.value,
-            score=payload.score,
-            elapsed_seconds=payload.elapsed_seconds,
-        )
-
+        return success.scalar_observation()
     if type(payload) is ObjectiveVectorPayload:
-        return ObjectiveVectorRecord(
-            proposal=projection_proposal,
-            proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-            candidate=success.request.candidate,
-            objective_values=payload.objective_values,
-            objective_scores=payload.objective_scores,
-            elapsed_seconds=payload.elapsed_seconds,
-        )
-
+        return success.vector_record()
+    if success.can_materialize_record_payload(payload):
+        return payload
+    if type(payload) is Observation:
+        return success.scalar_observation()
     if type(payload) is ObjectiveVectorRecord:
-        return ObjectiveVectorRecord(
-            proposal=projection_proposal,
-            proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-            candidate=success.request.candidate,
-            objective_values=payload.objective_values,
-            objective_scores=payload.objective_scores,
-            elapsed_seconds=payload.elapsed_seconds,
-        )
+        return success.vector_record()
 
     msg = "success payload cannot be materialized as a request-aligned record"
     raise TypeError(msg)
@@ -1721,9 +1351,7 @@ def materialize_attempt_batch_records(
             materialized_attempts.append(attempt)
             continue
         if _is_evaluation_success(attempt):
-            materialized_attempts.append(
-                attempt.with_payload(materialize_success_record(attempt))
-            )
+            materialized_attempts.append(attempt.as_record_success())
             continue
 
         msg = "attempt batch contains an unknown attempt variant"

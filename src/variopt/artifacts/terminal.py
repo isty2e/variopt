@@ -1,6 +1,7 @@
 """Terminal-surface artifact definitions."""
 
-from collections.abc import Mapping, Sequence
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import InitVar, dataclass, field, fields, replace
 from typing import Generic, TypeVar
 
@@ -9,7 +10,6 @@ from typing_extensions import Self
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ..spaces import CandidateEquality
-from ..spaces.equality import require_candidate_match
 from ..typevars import CandidateT
 from .attempts import (
     EvaluationFailure,
@@ -24,328 +24,21 @@ from .records import (
     RequestAlignedEvaluationRecord,
 )
 from .refinement import CandidateRefinement
-from .requests import EvaluationRequest, Proposal
 
 RunRecordT = TypeVar("RunRecordT", bound=RequestAlignedEvaluationRecord[object])
 SuccessPayloadT = TypeVar("SuccessPayloadT")
-TerminalRecordCandidateT = TypeVar("TerminalRecordCandidateT")
 
 
-def _candidate_matches(
-    *,
-    left_candidate: TerminalRecordCandidateT,
-    right_candidate: TerminalRecordCandidateT,
-    candidate_equal: CandidateEquality[TerminalRecordCandidateT] | None,
-) -> bool:
-    mismatch_message = "candidate mismatch"
-    try:
-        require_candidate_match(
-            left_candidate=left_candidate,
-            right_candidate=right_candidate,
-            mismatch_message=mismatch_message,
-            candidate_equal=candidate_equal,
-        )
-    except ValueError as exception:
-        if str(exception) != mismatch_message:
-            raise
-        return False
-    return True
-
-
-def _record_request_metadata_matches(
-    left_record: RequestAlignedEvaluationRecord[CandidateT],
-    right_record: RequestAlignedEvaluationRecord[CandidateT],
-) -> bool:
-    if left_record.request.proposal_id != right_record.request.proposal_id:
-        return False
-
-    return (
-        left_record.request.proposal_evaluation_spec
-        == right_record.request.proposal_evaluation_spec
-    )
-
-
-def _record_candidate_projection_matches(
-    left_record: RequestAlignedEvaluationRecord[CandidateT],
-    right_record: RequestAlignedEvaluationRecord[CandidateT],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    if not _candidate_matches(
-        left_candidate=left_record.candidate,
-        right_candidate=right_record.candidate,
-        candidate_equal=candidate_equal,
-    ):
-        return False
-
-    return _candidate_matches(
-        left_candidate=left_record.request.candidate,
-        right_candidate=right_record.request.candidate,
-        candidate_equal=candidate_equal,
-    )
-
-
-def _observation_matches_success(
-    observation: Observation[CandidateT],
-    success: EvaluationSuccess[CandidateT, ObservationPayload],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    projected_observation = _observation_from_success(success)
-    if not _record_request_metadata_matches(observation, projected_observation):
-        return False
-
-    if not _record_candidate_projection_matches(
-        observation,
-        projected_observation,
-        candidate_equal=candidate_equal,
-    ):
-        return False
-
-    return (
-        observation.value == projected_observation.value
-        and observation.score == projected_observation.score
-        and observation.elapsed_seconds == projected_observation.elapsed_seconds
-    )
-
-
-def _objective_vector_record_matches_success(
-    record: ObjectiveVectorRecord[CandidateT],
-    success: EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    projected_record = _vector_record_from_success(success)
-    if not _record_request_metadata_matches(record, projected_record):
-        return False
-
-    if not _record_candidate_projection_matches(
-        record,
-        projected_record,
-        candidate_equal=candidate_equal,
-    ):
-        return False
-
-    return (
-        record.objective_values == projected_record.objective_values
-        and record.objective_scores == projected_record.objective_scores
-        and record.elapsed_seconds == projected_record.elapsed_seconds
-    )
-
-
-def _success_matching_observation(
-    observation: Observation[CandidateT],
-    successes: Sequence[EvaluationSuccess[CandidateT, ObservationPayload]],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> EvaluationSuccess[CandidateT, ObservationPayload]:
-    for success in successes:
-        if _observation_matches_success(
-            observation,
-            success,
-            candidate_equal=candidate_equal,
-        ):
-            return success
-
-    msg = "best_observation must come from observations"
-    raise ValueError(msg)
-
-
-def _successes_matching_vector_records(
-    records: Sequence[ObjectiveVectorRecord[CandidateT]],
-    successes: Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...]:
-    matched_successes: list[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]] = []
-    for record in records:
-        for success in successes:
-            if _objective_vector_record_matches_success(
-                record,
-                success,
-                candidate_equal=candidate_equal,
-            ):
-                matched_successes.append(success)
-                break
-        else:
-            msg = (
-                "nondominated_records must equal the stable nondominated frontier "
-                "of records"
-            )
-            raise ValueError(msg)
-
-    return tuple(matched_successes)
-
-
-def _record_success_request(
-    record: RequestAlignedEvaluationRecord[TerminalRecordCandidateT],
-    *,
-    refinement: CandidateRefinement[TerminalRecordCandidateT] | None,
-    candidate_equal: CandidateEquality[TerminalRecordCandidateT] | None,
-) -> EvaluationRequest[TerminalRecordCandidateT]:
-    source_request = record.request
-    record_candidate = record.candidate
-    if source_request.candidate is record_candidate:
-        return source_request
-
-    if _candidate_matches(
-        left_candidate=source_request.candidate,
-        right_candidate=record_candidate,
-        candidate_equal=candidate_equal,
-    ):
-        return EvaluationRequest(
-            proposal=Proposal(
-                candidate=record_candidate,
-                proposal_id=source_request.proposal_id,
-            ),
-            proposal_evaluation_spec=source_request.proposal_evaluation_spec,
-        )
-
-    if refinement is None:
-        msg = (
-            "refinement is required when record request candidate differs from "
-            "the evaluated candidate"
-        )
-        raise ValueError(msg)
-
-    return EvaluationRequest(
-        proposal=Proposal(
-            candidate=record_candidate,
-            proposal_id=source_request.proposal_id,
-        ),
-        proposal_evaluation_spec=source_request.proposal_evaluation_spec,
-    )
-
-
-def _successes_from_records(
-    *,
-    records: Sequence[RequestAlignedEvaluationRecord[CandidateT]],
-    refinements: Sequence[CandidateRefinement[CandidateT] | None],
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[
-    EvaluationSuccess[CandidateT, RequestAlignedEvaluationRecord[CandidateT]], ...
-]:
-    record_tuple = tuple(records)
-    refinement_tuple = tuple(refinements)
-    if refinement_tuple and len(refinement_tuple) != len(record_tuple):
+def _aligned_refinements(
+    count: int,
+    refinements: Sequence[CandidateRefinement[CandidateT] | None] | None,
+) -> tuple[CandidateRefinement[CandidateT] | None, ...]:
+    if refinements is None or len(refinements) == 0:
+        return (None,) * count
+    if len(refinements) != count:
         msg = "refinements must be empty or align with records"
         raise ValueError(msg)
-
-    if refinement_tuple == ():
-        refinement_tuple = tuple(None for _record in record_tuple)
-
-    return tuple(
-        EvaluationSuccess(
-            request=_record_success_request(
-                record,
-                refinement=refinement,
-                candidate_equal=candidate_equal,
-            ),
-            payload=record,
-            refinement=refinement,
-            candidate_equal=candidate_equal,
-        )
-        for record, refinement in zip(record_tuple, refinement_tuple, strict=True)
-    )
-
-
-def _successes_from_observations(
-    *,
-    observations: Sequence[Observation[CandidateT]],
-    refinements: Sequence[CandidateRefinement[CandidateT] | None],
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[EvaluationSuccess[CandidateT, ObservationPayload], ...]:
-    observation_tuple = tuple(observations)
-    refinement_tuple = tuple(refinements)
-    if refinement_tuple and len(refinement_tuple) != len(observation_tuple):
-        msg = "refinements must be empty or align with observations"
-        raise ValueError(msg)
-
-    if refinement_tuple == ():
-        refinement_tuple = tuple(None for _observation in observation_tuple)
-
-    return tuple(
-        EvaluationSuccess(
-            request=_record_success_request(
-                observation,
-                refinement=refinement,
-                candidate_equal=candidate_equal,
-            ),
-            payload=ObservationPayload(
-                value=observation.value,
-                score=observation.score,
-                elapsed_seconds=observation.elapsed_seconds,
-            ),
-            refinement=refinement,
-            candidate_equal=candidate_equal,
-        )
-        for observation, refinement in zip(
-            observation_tuple,
-            refinement_tuple,
-            strict=True,
-        )
-    )
-
-
-def _successes_from_vector_records(
-    *,
-    records: Sequence[ObjectiveVectorRecord[CandidateT]],
-    refinements: Sequence[CandidateRefinement[CandidateT] | None],
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...]:
-    record_tuple = tuple(records)
-    refinement_tuple = tuple(refinements)
-    if refinement_tuple and len(refinement_tuple) != len(record_tuple):
-        msg = "refinements must be empty or align with records"
-        raise ValueError(msg)
-
-    if refinement_tuple == ():
-        refinement_tuple = tuple(None for _record in record_tuple)
-
-    return tuple(
-        EvaluationSuccess(
-            request=_record_success_request(
-                record,
-                refinement=refinement,
-                candidate_equal=candidate_equal,
-            ),
-            payload=ObjectiveVectorPayload(
-                objective_values=record.objective_values,
-                objective_scores=record.objective_scores,
-                elapsed_seconds=record.elapsed_seconds,
-            ),
-            refinement=refinement,
-            candidate_equal=candidate_equal,
-        )
-        for record, refinement in zip(record_tuple, refinement_tuple, strict=True)
-    )
-
-
-def _normalize_successes(
-    *,
-    successes: Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]],
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[EvaluationSuccess[CandidateT, SuccessPayloadT], ...]:
-    success_tuple = tuple(successes)
-    for success in success_tuple:
-        if type(success) is not EvaluationSuccess:
-            msg = "successes must contain EvaluationSuccess values"
-            raise TypeError(msg)
-
-    if candidate_equal is None:
-        return success_tuple
-
-    return tuple(
-        EvaluationSuccess(
-            request=success.request,
-            payload=success.payload,
-            evaluation_count=success.evaluation_count,
-            refinement=success.refinement,
-            kernel_diagnostics=success.kernel_diagnostics,
-            candidate_equal=candidate_equal,
-        )
-        for success in success_tuple
-    )
+    return tuple(refinements)
 
 
 def _success_refinements(
@@ -355,141 +48,6 @@ def _success_refinements(
     if all(refinement is None for refinement in refinements):
         return ()
     return refinements
-
-
-def _successes_with_refinements(
-    *,
-    successes: Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]],
-    refinements: Sequence[CandidateRefinement[CandidateT] | None],
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> tuple[EvaluationSuccess[CandidateT, SuccessPayloadT], ...]:
-    success_tuple = tuple(successes)
-    refinement_tuple = tuple(refinements)
-    if len(refinement_tuple) != len(success_tuple):
-        msg = "refinements must align with successes"
-        raise ValueError(msg)
-
-    if candidate_equal is None:
-        return tuple(
-            replace(success, refinement=refinement)
-            for success, refinement in zip(
-                success_tuple,
-                refinement_tuple,
-                strict=True,
-            )
-        )
-
-    return tuple(
-        replace(
-            success,
-            refinement=refinement,
-            candidate_equal=candidate_equal,
-        )
-        for success, refinement in zip(
-            success_tuple,
-            refinement_tuple,
-            strict=True,
-        )
-    )
-
-
-def _success_evaluation_count(
-    successes: Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]],
-) -> int:
-    return sum(success.evaluation_count for success in successes)
-
-
-def _projection_proposal_for_success(
-    success: EvaluationSuccess[CandidateT, SuccessPayloadT],
-) -> Proposal[CandidateT]:
-    refinement = success.refinement
-    if refinement is None:
-        return success.request.proposal
-
-    return Proposal(
-        candidate=refinement.source_candidate,
-        proposal_id=success.proposal_id,
-    )
-
-
-def _observation_from_success(
-    success: EvaluationSuccess[CandidateT, ObservationPayload],
-) -> Observation[CandidateT]:
-    payload = success.payload
-    return Observation(
-        proposal=_projection_proposal_for_success(success),
-        proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-        candidate=success.request.candidate,
-        value=payload.value,
-        score=payload.score,
-        elapsed_seconds=payload.elapsed_seconds,
-    )
-
-
-def _vector_record_from_success(
-    success: EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-) -> ObjectiveVectorRecord[CandidateT]:
-    payload = success.payload
-    return ObjectiveVectorRecord(
-        proposal=_projection_proposal_for_success(success),
-        proposal_evaluation_spec=success.request.proposal_evaluation_spec,
-        candidate=success.request.candidate,
-        objective_values=payload.objective_values,
-        objective_scores=payload.objective_scores,
-        elapsed_seconds=payload.elapsed_seconds,
-    )
-
-
-def _optional_refinement_tuple(
-    refinements: Sequence[CandidateRefinement[CandidateT] | None] | None,
-) -> tuple[CandidateRefinement[CandidateT] | None, ...]:
-    if refinements is None:
-        return ()
-
-    return tuple(refinements)
-
-
-def _optional_failure_tuple(
-    failures: Sequence[EvaluationFailure[CandidateT]] | None,
-) -> tuple[EvaluationFailure[CandidateT], ...]:
-    if failures is None:
-        return ()
-
-    return tuple(failures)
-
-
-def _terminal_failure_evaluation_count(
-    failures: Sequence[EvaluationFailure[CandidateT]],
-) -> int:
-    for failure in failures:
-        if type(failure) is not EvaluationFailure:
-            msg = "failures must contain EvaluationFailure values"
-            raise TypeError(msg)
-        failure.__post_init__()
-
-    return sum(failure.evaluation_count for failure in failures)
-
-
-def _initialize_dataclass_fields(
-    instance: FrozenGenericSlotsCompat,
-    *,
-    field_values: Mapping[str, object | None],
-) -> None:
-    dataclass_field_names = {
-        dataclass_field.name for dataclass_field in fields(instance)
-    }
-    value_names = set(field_values)
-    missing_names = dataclass_field_names - value_names
-    extra_names = value_names - dataclass_field_names
-    if missing_names or extra_names:
-        msg = (
-            "prevalidated surface construction field mismatch: "
-            f"missing={sorted(missing_names)!r}, extra={sorted(extra_names)!r}"
-        )
-        raise RuntimeError(msg)
-
-    for field_name, value in field_values.items():
-        object.__setattr__(instance, field_name, value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -568,118 +126,94 @@ class Trace:
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class RunReport(FrozenGenericSlotsCompat, Generic[CandidateT, RunRecordT]):
-    """Terminal report for one completed study run.
+class TerminalHistory(
+    FrozenGenericSlotsCompat, ABC, Generic[CandidateT, SuccessPayloadT]
+):
+    """Ordered attempts and cost shared by terminal views.
 
     Parameters
     ----------
-    successes : tuple[EvaluationSuccess[CandidateT, RunRecordT], ...]
-        Full ordered successful attempt history produced by the run.
-    evaluation_count : int
-        Total logical evaluation cost accrued during the run.
-    trace : Trace, default=Trace()
-        Diagnostics trace captured during execution.
-    failures : tuple[EvaluationFailure[CandidateT], ...], default=()
-        Recorded failed evaluation attempts. Successful payloads remain in
-        ``successes`` only.
+    successes : Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]]
+        Successful attempts in feedback order, including repeated points.
+    evaluation_count : int | None, optional
+        Logical cost, at least the sum of all attempt costs. Omit to use the sum.
+    trace : Trace | None, optional
+        Run diagnostics, empty by default.
+    failures : Sequence[EvaluationFailure[CandidateT]] | None, optional
+        Recorded failures in encounter order.
+    candidate_equal : CandidateEquality[CandidateT] | None, optional
+        Revalidate successes under this rule before selecting any occurrence.
+        Omit to use the validation already attached to each success.
     """
 
-    successes: tuple[EvaluationSuccess[CandidateT, RunRecordT], ...]
+    successes: tuple[EvaluationSuccess[CandidateT, SuccessPayloadT], ...]
     evaluation_count: int
-    trace: Trace = field(default_factory=Trace)
-    failures: tuple[EvaluationFailure[CandidateT], ...] = ()
+    trace: Trace
+    failures: tuple[EvaluationFailure[CandidateT], ...]
     candidate_equal: InitVar[CandidateEquality[CandidateT] | None] = None
-    _records_cache: tuple[RunRecordT, ...] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    _refinements_cache: (
-        tuple[
-            CandidateRefinement[CandidateT] | None,
-            ...,
-        ]
-        | None
-    ) = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
+    _refinements_cache: tuple[CandidateRefinement[CandidateT] | None, ...] | None = (
+        field(init=False, repr=False, compare=False)
     )
 
+    @abstractmethod
     def __init__(
         self,
         *,
-        successes: Sequence[EvaluationSuccess[CandidateT, RunRecordT]] | None = None,
-        evaluation_count: int,
+        successes: Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]],
+        evaluation_count: int | None = None,
         trace: Trace | None = None,
         failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
         candidate_equal: CandidateEquality[CandidateT] | None = None,
-        refinements: Sequence[CandidateRefinement[CandidateT] | None] | None = None,
     ) -> None:
-        """Create one terminal report from request-owned successes."""
-        normalized_successes: tuple[EvaluationSuccess[CandidateT, RunRecordT], ...]
-        if successes is None:
-            normalized_successes = ()
-        else:
-            normalized_successes = tuple(successes)
-            if refinements is not None:
-                normalized_successes = _successes_with_refinements(
-                    successes=normalized_successes,
-                    refinements=refinements,
-                    candidate_equal=candidate_equal,
-                )
+        success_tuple = tuple(successes)
+        failure_tuple = () if failures is None else tuple(failures)
+        cost = 0
+        for success in success_tuple:
+            if type(success) is not EvaluationSuccess:
+                msg = "successes must contain EvaluationSuccess values"
+                raise TypeError(msg)
+            cost += success.evaluation_count
+        for failure in failure_tuple:
+            if type(failure) is not EvaluationFailure:
+                msg = "failures must contain EvaluationFailure values"
+                raise TypeError(msg)
+            failure.__post_init__()
+            cost += failure.evaluation_count
 
-        object.__setattr__(self, "__orig_class__", None)
-        object.__setattr__(self, "successes", normalized_successes)
-        object.__setattr__(self, "evaluation_count", evaluation_count)
-        object.__setattr__(self, "trace", Trace() if trace is None else trace)
-        object.__setattr__(self, "failures", _optional_failure_tuple(failures))
-        object.__setattr__(self, "_records_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(candidate_equal)
-
-    def __post_init__(
-        self,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Validate report accounting invariants.
-
-        Raises
-        ------
-        ValueError
-            If ``evaluation_count`` is negative or smaller than the reported
-            successful and failed attempt costs.
-        """
-        if self.evaluation_count < 0:
+        if evaluation_count is None:
+            evaluation_count = cost
+        if type(evaluation_count) is not int:
+            msg = "evaluation_count must be int"
+            raise TypeError(msg)
+        if evaluation_count < 0:
             msg = "evaluation_count must be non-negative"
             raise ValueError(msg)
-
-        normalized_successes = _normalize_successes(
-            successes=self.successes,
-            candidate_equal=candidate_equal,
-        )
-        object.__setattr__(self, "successes", normalized_successes)
-
-        failure_evaluation_count = _terminal_failure_evaluation_count(self.failures)
-        success_evaluation_count = _success_evaluation_count(normalized_successes)
-        if self.evaluation_count < success_evaluation_count + failure_evaluation_count:
+        if evaluation_count < cost:
             msg = "evaluation_count must be at least the terminal attempt cost"
             raise ValueError(msg)
 
-    @property
-    def records(self) -> tuple[RunRecordT, ...]:
-        """Return successful attempts as request-aligned record projections."""
-        cached_records = self._records_cache
-        if cached_records is None:
-            cached_records = materialize_success_records(self.successes)
-            object.__setattr__(self, "_records_cache", cached_records)
-        return cached_records
+        if candidate_equal is not None:
+            success_tuple = tuple(
+                replace(success, candidate_equal=candidate_equal)
+                for success in success_tuple
+            )
+        object.__setattr__(self, "__orig_class__", None)
+        object.__setattr__(self, "successes", success_tuple)
+        object.__setattr__(self, "failures", failure_tuple)
+        object.__setattr__(self, "evaluation_count", evaluation_count)
+        object.__setattr__(self, "trace", Trace() if trace is None else trace)
+        object.__setattr__(self, "_refinements_cache", None)
 
     @property
     def refinements(self) -> tuple[CandidateRefinement[CandidateT] | None, ...]:
-        """Return success-aligned refinement provenance."""
+        """Read refinement reports in success order.
+
+        Returns
+        -------
+        tuple[CandidateRefinement[CandidateT] | None, ...]
+            Empty when no success carries refinement. Otherwise an entry per
+            success, including None for points without a reported transformation.
+        """
         cached_refinements = self._refinements_cache
         if cached_refinements is None:
             cached_refinements = _success_refinements(self.successes)
@@ -689,30 +223,98 @@ class RunReport(FrozenGenericSlotsCompat, Generic[CandidateT, RunRecordT]):
     @classmethod
     def from_successes(
         cls,
-        successes: Sequence[EvaluationSuccess[CandidateT, RunRecordT]],
+        successes: Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]],
         evaluation_count: int | None = None,
         trace: Trace | None = None,
         failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
         candidate_equal: CandidateEquality[CandidateT] | None = None,
     ) -> Self:
-        """Build a terminal report from request-owned successes."""
-        success_tuple = tuple(successes)
-        normalized_trace = Trace() if trace is None else trace
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        normalized_evaluation_count = (
-            _success_evaluation_count(success_tuple) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
+        """Build the terminal view from an ordered history.
 
+        Parameters
+        ----------
+        successes : Sequence[EvaluationSuccess[CandidateT, SuccessPayloadT]]
+            Successful attempts with their individual costs and refinements.
+        evaluation_count : int | None, optional
+            Total logical cost, including failures. Defaults to the attempt sum.
+        trace : Trace | None, optional
+            Diagnostics collected during the run.
+        failures : Sequence[EvaluationFailure[CandidateT]] | None, optional
+            Failed attempts in encounter order.
+        candidate_equal : CandidateEquality[CandidateT] | None, optional
+            Predicate for revalidating the supplied successes.
+
+        Returns
+        -------
+        Self
+            Terminal view with selection derived from the normalized successes.
+
+        Raises
+        ------
+        TypeError
+            If an attempt has the wrong type.
+        ValueError
+            If accounting or candidate alignment is inconsistent.
+        """
         return cls(
-            successes=success_tuple,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
+            successes=successes,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
             candidate_equal=candidate_equal,
         )
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class RunReport(TerminalHistory[CandidateT, RunRecordT]):
+    """Terminal report over successful evaluation records.
+
+    Parameters
+    ----------
+    successes : Sequence[EvaluationSuccess[CandidateT, RunRecordT]]
+        Ordered successful attempts. Repeated occurrences remain distinct.
+    evaluation_count : int | None, optional
+        Total logical cost. Defaults to the sum of success and failure costs.
+    trace : Trace | None, optional
+        Diagnostics from the run. Defaults to an empty trace.
+    failures : Sequence[EvaluationFailure[CandidateT]] | None, optional
+        Failed attempts in encounter order.
+    candidate_equal : CandidateEquality[CandidateT] | None, optional
+        Revalidate each success under this predicate. Omit to retain the
+        validation of the supplied successes.
+
+    Raises
+    ------
+    TypeError
+        If an attempt has the wrong type, candidate equality is ambiguous,
+        or a custom record cannot provide feedback for the issued proposal.
+    ValueError
+        If the total is below the attempt cost or candidate alignment fails.
+    """
+
+    records: tuple[RunRecordT, ...] = field(init=False, repr=False, compare=False)
+    """Feedback records for the issued proposals, in success order."""
+
+    def __init__(
+        self,
+        *,
+        successes: Sequence[EvaluationSuccess[CandidateT, RunRecordT]],
+        evaluation_count: int | None = None,
+        trace: Trace | None = None,
+        failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
+        candidate_equal: CandidateEquality[CandidateT] | None = None,
+    ) -> None:
+        """Build a report whose feedback records can all be read."""
+        super(RunReport, self).__init__(
+            successes=successes,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
+            candidate_equal=candidate_equal,
+        )
+        # A custom payload may have a valid evaluated request but no way to
+        # project it onto the source. Reject it before returning the report.
+        object.__setattr__(self, "records", materialize_success_records(self.successes))
 
     @classmethod
     def from_records(
@@ -731,7 +333,7 @@ class RunReport(FrozenGenericSlotsCompat, Generic[CandidateT, RunRecordT]):
         records : Sequence[RequestAlignedEvaluationRecord[CandidateT]]
             Ordered request-aligned record history to store in the report.
         evaluation_count : int | None, optional
-            Optional logical evaluation cost. Defaults to ``len(records)``.
+            Defaults to one evaluation per record plus the cost of failures.
         trace : Trace | None, optional
             Optional diagnostics trace. Defaults to an empty trace.
         refinements : Sequence[CandidateRefinement[CandidateT] | None] | None, optional
@@ -746,216 +348,115 @@ class RunReport(FrozenGenericSlotsCompat, Generic[CandidateT, RunRecordT]):
 
         Returns
         -------
-        Self
-            Canonical run report over request-owned successes.
-        """
-        normalized_trace = Trace() if trace is None else trace
-        refinement_tuple = _optional_refinement_tuple(refinements)
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        successes = _successes_from_records(
-            records=records,
-            refinements=refinement_tuple,
-            candidate_equal=candidate_equal,
-        )
-        normalized_evaluation_count = (
-            _success_evaluation_count(successes) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
+        RunReport[CandidateT, RequestAlignedEvaluationRecord[CandidateT]]
+            Run report with a checked request for each evaluated candidate.
 
-        _ = cls
+        Raises
+        ------
+        TypeError
+            If a custom record does not address the issued proposal or
+            candidate equality is ambiguous.
+        ValueError
+            If the records and refinements conflict or the reported cost
+            does not cover all attempts.
+        """
+        aligned = _aligned_refinements(len(records), refinements)
+        successes = tuple(
+            EvaluationSuccess(
+                request=record.request.at_candidate(record.candidate),
+                payload=record,
+                refinement=refinement,
+                candidate_equal=candidate_equal,
+            )
+            for record, refinement in zip(records, aligned, strict=True)
+        )
         return RunReport[CandidateT, RequestAlignedEvaluationRecord[CandidateT]](
             successes=successes,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
-            candidate_equal=candidate_equal,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
         )
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class RunResult(FrozenGenericSlotsCompat, Generic[CandidateT]):
-    """Terminal scalar summary of a completed study run.
+class RunResult(TerminalHistory[CandidateT, ObservationPayload]):
+    """Scalar result with an optional tie choice by success occurrence.
 
     Parameters
     ----------
-    best_success : EvaluationSuccess[CandidateT, ObservationPayload] | None
-        Best scalar success found during the run, if any.
-    successes : tuple[EvaluationSuccess[CandidateT, ObservationPayload], ...]
-        Full ordered scalar success history.
-    evaluation_count : int
-        Total logical evaluation cost accrued during the run.
-    trace : Trace, default=Trace()
-        Diagnostics trace captured during execution.
-    failures : tuple[EvaluationFailure[CandidateT], ...], default=()
-        Recorded failed evaluation attempts. Successful scalar payloads remain
-        in ``successes`` only.
+    successes : Sequence[EvaluationSuccess[CandidateT, ObservationPayload]]
+        Ordered successful attempts. Repeated occurrences remain distinct.
+    evaluation_count : int | None, optional
+        Total logical cost. Defaults to the sum of success and failure costs.
+    trace : Trace | None, optional
+        Diagnostics from the run. Defaults to an empty trace.
+    failures : Sequence[EvaluationFailure[CandidateT]] | None, optional
+        Failed attempts in encounter order.
+    candidate_equal : CandidateEquality[CandidateT] | None, optional
+        Revalidate each success under this predicate. Omit to retain the
+        validation of the supplied successes.
+    best_index : int | None, optional
+        Zero-based index into successes. It must select a minimum score.
+        None selects the first minimum, or no success for an empty history.
+        Automatic selection is recomputed when the history changes.
+
+    Raises
+    ------
+    TypeError
+        If an attempt has the wrong type or candidate equality is ambiguous.
+    ValueError
+        If the total is below the attempt cost or candidate alignment fails,
+        or the requested index does not select a minimum score.
     """
 
-    best_success: EvaluationSuccess[CandidateT, ObservationPayload] | None
-    successes: tuple[EvaluationSuccess[CandidateT, ObservationPayload], ...]
-    evaluation_count: int
-    trace: Trace = field(default_factory=Trace)
-    failures: tuple[EvaluationFailure[CandidateT], ...] = ()
-    candidate_equal: InitVar[CandidateEquality[CandidateT] | None] = None
+    best_index: int | None = None
+    best_success: EvaluationSuccess[CandidateT, ObservationPayload] | None = field(
+        init=False, compare=False
+    )
     _observations_cache: tuple[Observation[CandidateT], ...] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
+        init=False, repr=False, compare=False
     )
     _best_observation_cache: Observation[CandidateT] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    _refinements_cache: (
-        tuple[
-            CandidateRefinement[CandidateT] | None,
-            ...,
-        ]
-        | None
-    ) = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
+        init=False, repr=False, compare=False
     )
 
     def __init__(
         self,
         *,
-        best_success: EvaluationSuccess[CandidateT, ObservationPayload] | None = None,
-        successes: Sequence[EvaluationSuccess[CandidateT, ObservationPayload]]
-        | None = None,
-        evaluation_count: int,
+        successes: Sequence[EvaluationSuccess[CandidateT, ObservationPayload]],
+        evaluation_count: int | None = None,
         trace: Trace | None = None,
         failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
         candidate_equal: CandidateEquality[CandidateT] | None = None,
-        best_observation: Observation[CandidateT] | None = None,
-        observations: Sequence[Observation[CandidateT]] | None = None,
-        refinements: Sequence[CandidateRefinement[CandidateT] | None] | None = None,
+        best_index: int | None = None,
     ) -> None:
-        """Create one scalar result, normalizing observations to successes."""
-        if best_success is not None and best_observation is not None:
-            msg = "provide either best_success or best_observation, not both"
-            raise ValueError(msg)
-        normalized_successes: tuple[
-            EvaluationSuccess[CandidateT, ObservationPayload],
-            ...,
-        ]
-        normalized_best_success = best_success
-        post_init_candidate_equal = candidate_equal
-        if observations is not None:
-            normalized_successes = _successes_from_observations(
-                observations=observations,
-                refinements=_optional_refinement_tuple(refinements),
-                candidate_equal=candidate_equal,
-            )
-            post_init_candidate_equal = None
-            if best_observation is not None:
-                normalized_best_success = _success_matching_observation(
-                    best_observation,
-                    normalized_successes,
-                    candidate_equal=candidate_equal,
-                )
-            elif normalized_successes:
-                normalized_best_success = min(
-                    normalized_successes,
-                    key=lambda success: success.payload.score,
-                )
-            else:
-                normalized_best_success = None
-        elif successes is not None:
-            normalized_successes = tuple(successes)
-            if refinements is not None:
-                normalized_successes = _successes_with_refinements(
-                    successes=normalized_successes,
-                    refinements=refinements,
-                    candidate_equal=candidate_equal,
-                )
-                if normalized_successes:
-                    normalized_best_success = min(
-                        normalized_successes,
-                        key=lambda success: success.payload.score,
-                    )
-                else:
-                    normalized_best_success = None
-        else:
-            normalized_successes = ()
-
-        object.__setattr__(self, "__orig_class__", None)
-        object.__setattr__(self, "best_success", normalized_best_success)
-        object.__setattr__(self, "successes", normalized_successes)
-        object.__setattr__(self, "evaluation_count", evaluation_count)
-        object.__setattr__(self, "trace", Trace() if trace is None else trace)
-        object.__setattr__(self, "failures", _optional_failure_tuple(failures))
-        object.__setattr__(self, "_observations_cache", None)
-        object.__setattr__(self, "_best_observation_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(post_init_candidate_equal)
-
-    def __post_init__(
-        self,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Validate scalar run-summary invariants.
-
-        Raises
-        ------
-        ValueError
-            If accounting is inconsistent or if ``best_success`` does not match
-            the minimum-score element of ``successes``.
-        """
-        if self.evaluation_count < 0:
-            msg = "evaluation_count must be non-negative"
-            raise ValueError(msg)
-
-        normalized_successes = _normalize_successes(
-            successes=self.successes,
+        object.__setattr__(self, "best_index", best_index)
+        super(RunResult, self).__init__(
+            successes=successes,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
             candidate_equal=candidate_equal,
         )
-        object.__setattr__(self, "successes", normalized_successes)
-        normalized_best_success = self.best_success
-        if normalized_best_success is not None and candidate_equal is not None:
-            normalized_best_success = EvaluationSuccess(
-                request=normalized_best_success.request,
-                payload=normalized_best_success.payload,
-                evaluation_count=normalized_best_success.evaluation_count,
-                refinement=normalized_best_success.refinement,
-                kernel_diagnostics=normalized_best_success.kernel_diagnostics,
-                candidate_equal=candidate_equal,
-            )
-            object.__setattr__(self, "best_success", normalized_best_success)
 
-        failure_evaluation_count = _terminal_failure_evaluation_count(self.failures)
-        success_evaluation_count = _success_evaluation_count(normalized_successes)
-        if self.evaluation_count < success_evaluation_count + failure_evaluation_count:
-            msg = "evaluation_count must be at least the terminal attempt cost"
-            raise ValueError(msg)
-
-        if self.best_success is None and normalized_successes:
-            msg = "best_success must be set when successes are present"
-            raise ValueError(msg)
-
-        if (
-            self.best_success is not None
-            and not any(
-                success is self.best_success for success in normalized_successes
-            )
-            and self.best_success not in normalized_successes
-        ):
-            msg = "best_success must come from successes"
-            raise ValueError(msg)
-
-        if self.best_success is not None and any(
-            success.payload.score < self.best_success.payload.score
-            for success in normalized_successes
-        ):
-            msg = "best_success must have the minimal success score"
-            raise ValueError(msg)
+        best = min(
+            self.successes, key=lambda success: success.payload.score, default=None
+        )
+        if self.best_index is not None:
+            if type(self.best_index) is not int:
+                msg = "best_index must be int"
+                raise TypeError(msg)
+            if not 0 <= self.best_index < len(self.successes):
+                msg = "best_index must refer to an occurrence in successes"
+                raise ValueError(msg)
+            chosen = self.successes[self.best_index]
+            if best is None or chosen.payload.score != best.payload.score:
+                msg = "best_index must select a minimal success score"
+                raise ValueError(msg)
+            best = chosen
+        object.__setattr__(self, "best_success", best)
+        object.__setattr__(self, "_observations_cache", None)
+        object.__setattr__(self, "_best_observation_cache", None)
 
     @property
     def observations(self) -> tuple[Observation[CandidateT], ...]:
@@ -963,7 +464,7 @@ class RunResult(FrozenGenericSlotsCompat, Generic[CandidateT]):
         cached_observations = self._observations_cache
         if cached_observations is None:
             cached_observations = tuple(
-                _observation_from_success(success) for success in self.successes
+                success.scalar_observation() for success in self.successes
             )
             object.__setattr__(self, "_observations_cache", cached_observations)
         return cached_observations
@@ -975,54 +476,9 @@ class RunResult(FrozenGenericSlotsCompat, Generic[CandidateT]):
             return None
         cached_observation = self._best_observation_cache
         if cached_observation is None:
-            cached_observation = _observation_from_success(self.best_success)
+            cached_observation = self.best_success.scalar_observation()
             object.__setattr__(self, "_best_observation_cache", cached_observation)
         return cached_observation
-
-    @property
-    def refinements(self) -> tuple[CandidateRefinement[CandidateT] | None, ...]:
-        """Return success-aligned refinement provenance."""
-        cached_refinements = self._refinements_cache
-        if cached_refinements is None:
-            cached_refinements = _success_refinements(self.successes)
-            object.__setattr__(self, "_refinements_cache", cached_refinements)
-        return cached_refinements
-
-    @classmethod
-    def from_successes(
-        cls,
-        successes: Sequence[EvaluationSuccess[CandidateT, ObservationPayload]],
-        evaluation_count: int | None = None,
-        trace: Trace | None = None,
-        failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
-        candidate_equal: CandidateEquality[CandidateT] | None = None,
-    ) -> Self:
-        """Build a scalar run summary from request-owned scalar successes."""
-        success_tuple = tuple(successes)
-        normalized_trace = Trace() if trace is None else trace
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        normalized_evaluation_count = (
-            _success_evaluation_count(success_tuple) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
-
-        best_success: EvaluationSuccess[CandidateT, ObservationPayload] | None = None
-        if success_tuple:
-            best_success = min(
-                success_tuple,
-                key=lambda success: success.payload.score,
-            )
-
-        return cls(
-            best_success=best_success,
-            successes=success_tuple,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
-            candidate_equal=candidate_equal,
-        )
 
     @classmethod
     def from_observations(
@@ -1041,7 +497,7 @@ class RunResult(FrozenGenericSlotsCompat, Generic[CandidateT]):
         observations : Sequence[Observation[CandidateT]]
             Ordered scalar observation history.
         evaluation_count : int | None, optional
-            Optional logical evaluation cost. Defaults to ``len(observations)``.
+            Defaults to one evaluation per observation plus the cost of failures.
         trace : Trace | None, optional
             Optional diagnostics trace. Defaults to an empty trace.
         refinements : Sequence[CandidateRefinement[CandidateT] | None] | None, optional
@@ -1058,27 +514,20 @@ class RunResult(FrozenGenericSlotsCompat, Generic[CandidateT]):
         Self
             Terminal scalar summary ordered by successful attempt slot.
         """
-        normalized_trace = Trace() if trace is None else trace
-        refinement_tuple = _optional_refinement_tuple(refinements)
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        successes = _successes_from_observations(
-            observations=observations,
-            refinements=refinement_tuple,
-            candidate_equal=candidate_equal,
+        aligned = _aligned_refinements(len(observations), refinements)
+        successes = tuple(
+            EvaluationSuccess.from_scalar_observation(
+                observation=observation,
+                refinement=refinement,
+                candidate_equal=candidate_equal,
+            )
+            for observation, refinement in zip(observations, aligned, strict=True)
         )
-        normalized_evaluation_count = (
-            _success_evaluation_count(successes) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
-
-        return cls.from_successes(
+        return cls(
             successes=successes,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
-            candidate_equal=None,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
         )
 
 
@@ -1175,252 +624,72 @@ def collect_nondominated_successes(
 
 
 @dataclass(frozen=True, slots=True, init=False)
-class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
-    """Terminal multi-objective surface over vector-valued successes.
+class NondominatedRunSurface(TerminalHistory[CandidateT, ObjectiveVectorPayload]):
+    """Stable nondominated subsequence of a vector evaluation history.
 
     Parameters
     ----------
-    nondominated_successes : tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...]
-        Stable nondominated frontier of ``successes``.
-    successes : tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...]
-        Full ordered vector-valued success history.
-    evaluation_count : int
-        Total logical evaluation cost accrued during the run.
-    trace : Trace, default=Trace()
-        Diagnostics trace captured during execution.
-    failures : tuple[EvaluationFailure[CandidateT], ...], default=()
-        Recorded failed evaluation attempts. Successful vector payloads remain
-        in ``successes`` only.
+    successes : Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]]
+        Ordered successful attempts. Repeated occurrences remain distinct.
+    evaluation_count : int | None, optional
+        Total logical cost. Defaults to the sum of success and failure costs.
+    trace : Trace | None, optional
+        Diagnostics from the run. Defaults to an empty trace.
+    failures : Sequence[EvaluationFailure[CandidateT]] | None, optional
+        Failed attempts in encounter order.
+    candidate_equal : CandidateEquality[CandidateT] | None, optional
+        Revalidate each success under this predicate. Omit to retain the
+        validation of the supplied successes.
+
+    Raises
+    ------
+    TypeError
+        If an attempt has the wrong type or candidate equality is ambiguous.
+    ValueError
+        If the total is below the attempt cost or candidate alignment fails,
+        or the objective vectors have different dimensions.
     """
 
     nondominated_successes: tuple[
-        EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-        ...,
-    ]
-    successes: tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...]
-    evaluation_count: int
-    trace: Trace = field(default_factory=Trace)
-    failures: tuple[EvaluationFailure[CandidateT], ...] = ()
-    candidate_equal: InitVar[CandidateEquality[CandidateT] | None] = None
-    _validated_frontier_source_successes: tuple[
-        EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-        ...,
-    ] = field(
-        default=(),
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    _validated_frontier_successes: tuple[
-        EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-        ...,
-    ] = field(default=(), init=False, repr=False, compare=False)
+        EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...
+    ] = field(init=False, compare=False)
     _records_cache: tuple[ObjectiveVectorRecord[CandidateT], ...] | None = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
+        init=False, repr=False, compare=False
     )
     _nondominated_records_cache: (
-        tuple[
-            ObjectiveVectorRecord[CandidateT],
-            ...,
-        ]
-        | None
-    ) = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    _refinements_cache: (
-        tuple[
-            CandidateRefinement[CandidateT] | None,
-            ...,
-        ]
-        | None
-    ) = field(
-        default=None,
-        init=False,
-        repr=False,
-        compare=False,
-    )
+        tuple[ObjectiveVectorRecord[CandidateT], ...] | None
+    ) = field(init=False, repr=False, compare=False)
 
     def __init__(
         self,
         *,
-        nondominated_successes: Sequence[
-            EvaluationSuccess[CandidateT, ObjectiveVectorPayload]
-        ]
-        | None = None,
-        successes: Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]]
-        | None = None,
-        evaluation_count: int,
+        successes: Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]],
+        evaluation_count: int | None = None,
         trace: Trace | None = None,
         failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
         candidate_equal: CandidateEquality[CandidateT] | None = None,
-        nondominated_records: Sequence[ObjectiveVectorRecord[CandidateT]] | None = None,
-        records: Sequence[ObjectiveVectorRecord[CandidateT]] | None = None,
-        refinements: Sequence[CandidateRefinement[CandidateT] | None] | None = None,
     ) -> None:
-        """Create one vector surface, normalizing records to successes."""
-        normalized_successes: tuple[
-            EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-            ...,
-        ]
-        normalized_nondominated_successes: tuple[
-            EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-            ...,
-        ]
-        post_init_candidate_equal = candidate_equal
-        if records is not None:
-            normalized_successes = _successes_from_vector_records(
-                records=records,
-                refinements=_optional_refinement_tuple(refinements),
-                candidate_equal=candidate_equal,
-            )
-            post_init_candidate_equal = None
-        elif successes is not None:
-            normalized_successes = tuple(successes)
-            if refinements is not None:
-                normalized_successes = _successes_with_refinements(
-                    successes=normalized_successes,
-                    refinements=refinements,
-                    candidate_equal=candidate_equal,
-                )
-                post_init_candidate_equal = None
-        else:
-            normalized_successes = ()
-
-        if nondominated_records is not None:
-            normalized_nondominated_successes = _successes_matching_vector_records(
-                nondominated_records,
-                normalized_successes,
-                candidate_equal=candidate_equal,
-            )
-        elif records is not None or refinements is not None and successes is not None:
-            normalized_nondominated_successes = collect_nondominated_successes(
-                normalized_successes
-            )
-        elif nondominated_successes is not None:
-            normalized_nondominated_successes = tuple(nondominated_successes)
-        else:
-            normalized_nondominated_successes = ()
-
-        object.__setattr__(self, "__orig_class__", None)
-        object.__setattr__(
-            self,
-            "nondominated_successes",
-            normalized_nondominated_successes,
-        )
-        object.__setattr__(self, "successes", normalized_successes)
-        object.__setattr__(self, "evaluation_count", evaluation_count)
-        object.__setattr__(self, "trace", Trace() if trace is None else trace)
-        object.__setattr__(self, "failures", _optional_failure_tuple(failures))
-        object.__setattr__(self, "_validated_frontier_source_successes", ())
-        object.__setattr__(self, "_validated_frontier_successes", ())
-        object.__setattr__(self, "_records_cache", None)
-        object.__setattr__(self, "_nondominated_records_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(post_init_candidate_equal)
-
-    @classmethod
-    def _from_prevalidated_frontier(
-        cls,
-        *,
-        nondominated_successes: tuple[
-            EvaluationSuccess[CandidateT, ObjectiveVectorPayload],
-            ...,
-        ],
-        successes: tuple[EvaluationSuccess[CandidateT, ObjectiveVectorPayload], ...],
-        evaluation_count: int,
-        trace: Trace,
-        failures: tuple[EvaluationFailure[CandidateT], ...],
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> Self:
-        surface = cls.__new__(cls)
-        _initialize_dataclass_fields(
-            surface,
-            field_values={
-                "__orig_class__": None,
-                "nondominated_successes": nondominated_successes,
-                "successes": successes,
-                "evaluation_count": evaluation_count,
-                "trace": trace,
-                "failures": failures,
-                "_validated_frontier_source_successes": successes,
-                "_validated_frontier_successes": nondominated_successes,
-                "_records_cache": None,
-                "_nondominated_records_cache": None,
-                "_refinements_cache": None,
-            },
-        )
-        surface.__post_init__(candidate_equal)
-        return surface
-
-    def __post_init__(
-        self,
-        candidate_equal: CandidateEquality[CandidateT] | None,
-    ) -> None:
-        """Validate multi-objective surface invariants.
-
-        Raises
-        ------
-        ValueError
-            If accounting is inconsistent, payload dimensions disagree, the
-            frontier does not come from ``successes``, or
-            ``nondominated_successes`` is not the stable nondominated frontier.
-        """
-        if self.evaluation_count < 0:
-            msg = "evaluation_count must be non-negative"
-            raise ValueError(msg)
-
-        normalized_successes = _normalize_successes(
-            successes=self.successes,
+        """Select the nondominated occurrences in the normalized history."""
+        super(NondominatedRunSurface, self).__init__(
+            successes=successes,
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
             candidate_equal=candidate_equal,
         )
-        normalized_nondominated_successes = _normalize_successes(
-            successes=self.nondominated_successes,
-            candidate_equal=candidate_equal,
-        )
-        object.__setattr__(self, "successes", normalized_successes)
-        object.__setattr__(
-            self,
-            "nondominated_successes",
-            normalized_nondominated_successes,
-        )
-
-        failure_evaluation_count = _terminal_failure_evaluation_count(self.failures)
-        success_evaluation_count = _success_evaluation_count(normalized_successes)
-        if self.evaluation_count < success_evaluation_count + failure_evaluation_count:
-            msg = "evaluation_count must be at least the terminal attempt cost"
-            raise ValueError(msg)
-
         if (
-            len(
-                {
-                    len(success.payload.objective_scores)
-                    for success in normalized_successes
-                }
-            )
+            len({len(success.payload.objective_scores) for success in self.successes})
             > 1
         ):
             msg = "all objective score vectors must share one dimension"
             raise ValueError(msg)
-
-        frontier_is_prevalidated = (
-            normalized_successes is self._validated_frontier_source_successes
-            and normalized_nondominated_successes is self._validated_frontier_successes
+        object.__setattr__(
+            self,
+            "nondominated_successes",
+            collect_nondominated_successes(self.successes),
         )
-        if not frontier_is_prevalidated and (
-            normalized_nondominated_successes
-            != collect_nondominated_successes(normalized_successes)
-        ):
-            msg = (
-                "nondominated_successes must equal the stable nondominated frontier "
-                "of successes"
-            )
-            raise ValueError(msg)
+        object.__setattr__(self, "_records_cache", None)
+        object.__setattr__(self, "_nondominated_records_cache", None)
 
     @property
     def records(self) -> tuple[ObjectiveVectorRecord[CandidateT], ...]:
@@ -1428,7 +697,7 @@ class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
         cached_records = self._records_cache
         if cached_records is None:
             cached_records = tuple(
-                _vector_record_from_success(success) for success in self.successes
+                success.vector_record() for success in self.successes
             )
             object.__setattr__(self, "_records_cache", cached_records)
         return cached_records
@@ -1439,50 +708,10 @@ class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
         cached_records = self._nondominated_records_cache
         if cached_records is None:
             cached_records = tuple(
-                _vector_record_from_success(success)
-                for success in self.nondominated_successes
+                success.vector_record() for success in self.nondominated_successes
             )
             object.__setattr__(self, "_nondominated_records_cache", cached_records)
         return cached_records
-
-    @property
-    def refinements(self) -> tuple[CandidateRefinement[CandidateT] | None, ...]:
-        """Return success-aligned refinement provenance."""
-        cached_refinements = self._refinements_cache
-        if cached_refinements is None:
-            cached_refinements = _success_refinements(self.successes)
-            object.__setattr__(self, "_refinements_cache", cached_refinements)
-        return cached_refinements
-
-    @classmethod
-    def from_successes(
-        cls,
-        successes: Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]],
-        evaluation_count: int | None = None,
-        trace: Trace | None = None,
-        failures: Sequence[EvaluationFailure[CandidateT]] | None = None,
-        candidate_equal: CandidateEquality[CandidateT] | None = None,
-    ) -> Self:
-        """Build a nondominated surface from request-owned vector successes."""
-        success_tuple = tuple(successes)
-        normalized_trace = Trace() if trace is None else trace
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        normalized_evaluation_count = (
-            _success_evaluation_count(success_tuple) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
-
-        nondominated_successes = collect_nondominated_successes(success_tuple)
-        return cls._from_prevalidated_frontier(
-            nondominated_successes=nondominated_successes,
-            successes=success_tuple,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
-            candidate_equal=candidate_equal,
-        )
 
     @classmethod
     def from_records(
@@ -1501,7 +730,7 @@ class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
         records : Sequence[ObjectiveVectorRecord[CandidateT]]
             Full ordered vector-valued record history.
         evaluation_count : int | None, optional
-            Optional logical evaluation cost. Defaults to ``len(records)``.
+            Defaults to one evaluation per record plus the cost of failures.
         trace : Trace | None, optional
             Optional diagnostics trace. Defaults to an empty trace.
         refinements : Sequence[CandidateRefinement[CandidateT] | None] | None, optional
@@ -1519,27 +748,21 @@ class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
             Terminal surface whose frontier is the stable nondominated subset
             of ``records``.
         """
-        normalized_trace = Trace() if trace is None else trace
-        refinement_tuple = _optional_refinement_tuple(refinements)
-        failure_tuple = _optional_failure_tuple(failures)
-        failure_evaluation_count = _terminal_failure_evaluation_count(failure_tuple)
-        successes = _successes_from_vector_records(
-            records=records,
-            refinements=refinement_tuple,
-            candidate_equal=candidate_equal,
+        aligned = _aligned_refinements(len(records), refinements)
+        successes = tuple(
+            EvaluationSuccess(
+                request=record.request.at_candidate(record.candidate),
+                payload=record,
+                refinement=refinement,
+                candidate_equal=candidate_equal,
+            )
+            for record, refinement in zip(records, aligned, strict=True)
         )
-        normalized_evaluation_count = (
-            _success_evaluation_count(successes) + failure_evaluation_count
-        )
-        if evaluation_count is not None:
-            normalized_evaluation_count = evaluation_count
-
-        return cls.from_successes(
-            successes=successes,
-            evaluation_count=normalized_evaluation_count,
-            trace=normalized_trace,
-            failures=failure_tuple,
-            candidate_equal=candidate_equal,
+        return cls(
+            successes=tuple(_as_vector_success(success) for success in successes),
+            evaluation_count=evaluation_count,
+            trace=trace,
+            failures=failures,
         )
 
     @classmethod
@@ -1555,149 +778,66 @@ class NondominatedRunSurface(FrozenGenericSlotsCompat, Generic[CandidateT]):
         report : RunReport[CandidateT, ObjectiveVectorRecord[CandidateT]]
             Run report carrying vector-valued evaluation records.
         candidate_equal : CandidateEquality[CandidateT] | None, optional
-            Explicit candidate equality predicate used to validate refinement
-            alignment. When absent, strict scalar Python equality is used.
+            Recheck the report's records before extracting vector values.
+            Omit to keep each success's existing validation.
 
         Returns
         -------
         Self
             Terminal nondominated surface derived from ``report``.
         """
-        vector_successes: list[
-            EvaluationSuccess[CandidateT, ObjectiveVectorPayload]
-        ] = []
-        for success in report.successes:
-            payload = success.payload
-            vector_successes.append(
-                EvaluationSuccess(
-                    request=_record_success_request(
-                        payload,
-                        refinement=success.refinement,
-                        candidate_equal=candidate_equal,
-                    ),
-                    payload=ObjectiveVectorPayload(
-                        objective_values=payload.objective_values,
-                        objective_scores=payload.objective_scores,
-                        elapsed_seconds=payload.elapsed_seconds,
-                    ),
-                    evaluation_count=success.evaluation_count,
-                    refinement=success.refinement,
-                    kernel_diagnostics=success.kernel_diagnostics,
-                    candidate_equal=candidate_equal,
+        return cls(
+            successes=tuple(
+                _as_vector_success(
+                    success
+                    if candidate_equal is None
+                    else replace(success, candidate_equal=candidate_equal)
                 )
-            )
-
-        return cls.from_successes(
-            successes=tuple(vector_successes),
+                for success in report.successes
+            ),
             evaluation_count=report.evaluation_count,
             trace=report.trace,
             failures=report.failures,
-            candidate_equal=candidate_equal,
         )
 
 
-_TerminalSurfaceStateOwner = (
-    RunReport[object, RequestAlignedEvaluationRecord[object]]
-    | RunResult[object]
-    | NondominatedRunSurface[object]
-)
+def _as_vector_success(
+    success: EvaluationSuccess[CandidateT, ObjectiveVectorRecord[CandidateT]],
+) -> EvaluationSuccess[CandidateT, ObjectiveVectorPayload]:
+    record = success.payload
+    return success.with_payload(
+        ObjectiveVectorPayload(
+            objective_values=record.objective_values,
+            objective_scores=record.objective_scores,
+            elapsed_seconds=record.elapsed_seconds,
+        )
+    )
 
 
-def run_report_getstate(
-    self: RunReport[CandidateT, RunRecordT],
-) -> list[object | None]:
-    return [
-        None,
-        self.successes,
-        self.evaluation_count,
-        self.trace,
-        self.failures,
-        None,
-        None,
-    ]
+def _terminal_getstate(self: FrozenGenericSlotsCompat) -> list[object | None]:
+    # Derived selections and projections are never a second input on restore.
+    return [getattr(self, item.name) if item.init else None for item in fields(self)]
 
 
-def run_result_getstate(self: RunResult[CandidateT]) -> list[object | None]:
-    return [
-        None,
-        self.best_success,
-        self.successes,
-        self.evaluation_count,
-        self.trace,
-        self.failures,
-        None,
-        None,
-        None,
-    ]
-
-
-def nondominated_run_surface_getstate(
-    self: NondominatedRunSurface[CandidateT],
-) -> list[object | None]:
-    return [
-        None,
-        self.nondominated_successes,
-        self.successes,
-        self.evaluation_count,
-        self.trace,
-        self.failures,
-        (),
-        (),
-        None,
-        None,
-        None,
-    ]
-
-
-def terminal_surface_setstate(
-    self: _TerminalSurfaceStateOwner,
-    state: list[object | None],
+def _terminal_setstate(
+    self: FrozenGenericSlotsCompat, state: list[object | None]
 ) -> None:
-    dataclass_fields = fields(self)
-    if len(state) != len(dataclass_fields):
+    schema = fields(self)
+    if len(state) != len(schema):
         msg = (
             "terminal artifact pickle state field count mismatch: "
-            f"expected {len(dataclass_fields)}, got {len(state)}"
+            f"expected {len(schema)}, got {len(state)}"
         )
         raise TypeError(msg)
-
-    for dataclass_field, value in zip(dataclass_fields, state, strict=True):
-        object.__setattr__(self, dataclass_field.name, value)
-
-    if isinstance(self, RunReport):
-        object.__setattr__(self, "_records_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(None)
-    elif isinstance(self, RunResult):
-        object.__setattr__(self, "_observations_cache", None)
-        object.__setattr__(self, "_best_observation_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(None)
-    else:
-        object.__setattr__(self, "_validated_frontier_source_successes", ())
-        object.__setattr__(self, "_validated_frontier_successes", ())
-        object.__setattr__(self, "_records_cache", None)
-        object.__setattr__(self, "_nondominated_records_cache", None)
-        object.__setattr__(self, "_refinements_cache", None)
-        self.__post_init__(None)
+    inputs = {
+        item.name: value for item, value in zip(schema, state, strict=True) if item.init
+    }
+    if inputs["evaluation_count"] is None:
+        msg = "evaluation_count must be int"
+        raise TypeError(msg)
+    type(self).__init__(self, **inputs)
 
 
-type.__setattr__(RunReport, "__getstate__", run_report_getstate)
-type.__setattr__(RunReport, "__setstate__", terminal_surface_setstate)
-type.__setattr__(RunResult, "__getstate__", run_result_getstate)
-type.__setattr__(RunResult, "__setstate__", terminal_surface_setstate)
-type.__setattr__(
-    NondominatedRunSurface,
-    "__getstate__",
-    nondominated_run_surface_getstate,
-)
-type.__setattr__(
-    NondominatedRunSurface,
-    "__setstate__",
-    terminal_surface_setstate,
-)
-
-del run_report_getstate
-del run_result_getstate
-del nondominated_run_surface_getstate
-del terminal_surface_setstate
+for _surface in (RunReport, RunResult, NondominatedRunSurface):
+    type.__setattr__(_surface, "__getstate__", _terminal_getstate)
+    type.__setattr__(_surface, "__setstate__", _terminal_setstate)

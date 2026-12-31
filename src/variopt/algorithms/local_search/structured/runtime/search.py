@@ -572,9 +572,6 @@ def run_leafwise_local_search_episode(
             failed_attempts=tuple(failed_attempts),
         )
 
-    current_candidate = current_success.candidate
-    current_value = current_success.payload.value
-    current_score = current_success.payload.score
     evaluation_count = current_success.evaluation_count
     completed_steps = 0
     converged = False
@@ -583,8 +580,8 @@ def run_leafwise_local_search_episode(
     while completed_steps < max_steps:
         scan_result = first_improving_single_leaf_success(
             runtime=runtime,
-            candidate=current_candidate,
-            current_score=current_score,
+            candidate=current_success.candidate,
+            current_score=current_success.payload.score,
             leaf_schedule=leaf_schedule,
             proposal_evaluation_spec=proposal_evaluation_spec,
             reserved_count=reserved_count,
@@ -597,19 +594,11 @@ def run_leafwise_local_search_episode(
             converged = not budget_exhausted
             break
 
-        current_candidate = proposed_success.candidate
-        current_value = proposed_success.payload.value
-        current_score = proposed_success.payload.score
+        current_success = proposed_success
         completed_steps += 1
 
     return StructuredLocalImprovementResult(
-        success=runtime.scalar_success(
-            proposal=proposal,
-            proposal_evaluation_spec=proposal_evaluation_spec,
-            candidate=current_candidate,
-            value=current_value,
-            evaluation_count=evaluation_count,
-        ),
+        success=current_success,
         evaluation_count=evaluation_count,
         completed_steps=completed_steps,
         converged=converged,

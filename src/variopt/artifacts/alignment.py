@@ -1,5 +1,7 @@
 """Logical alignment validation for request-owned evaluation attempts."""
 
+from dataclasses import replace
+
 from typing_extensions import TypeVar
 
 from ..spaces import CandidateEquality
@@ -46,8 +48,8 @@ def validate_aligned_attempts(
     attempts: EvaluationAttemptBatch[CandidateT, PayloadT],
     *,
     candidate_equal: CandidateEquality[CandidateT] | None = None,
-) -> None:
-    """Reject attempt batches that do not align with input requests.
+) -> EvaluationAttemptBatch[CandidateT, PayloadT]:
+    """Match issued slots and bind each success to the receiving space.
 
     Parameters
     ----------
@@ -58,6 +60,11 @@ def validate_aligned_attempts(
     candidate_equal : CandidateEquality[CandidateT] | None, optional
         Explicit candidate equality predicate used to validate request and
         refinement alignment.
+
+    Returns
+    -------
+    EvaluationAttemptBatch[CandidateT, PayloadT]
+        Validated slots with coordinator-owned equality for later projections.
 
     Raises
     ------
@@ -78,94 +85,62 @@ def validate_aligned_attempts(
         strict=True,
     ):
         if type(attempt) is EvaluationFailure:
-            attempts_match = _requests_match(
-                attempt_request,
-                expected_request,
-                candidate_equal=candidate_equal,
-            )
+            source = attempt_request.proposal
         elif type(attempt) is EvaluationSuccess:
-            attempts_match = _success_matches_expected_request(
-                attempt,
-                expected_request,
-                candidate_equal=candidate_equal,
-            )
+            source = attempt.source_proposal
         else:
-            attempts_match = False
+            msg = "invalid evaluation attempt"
+            raise TypeError(msg)
 
-        if attempts_match:
+        if (
+            expected_request.proposal_evaluation_spec
+            == attempt_request.proposal_evaluation_spec
+            and proposals_match(
+                expected_request.proposal, source, candidate_equal=candidate_equal
+            )
+        ):
             continue
 
         msg = "attempt batch requests must align with input request order"
         raise ValueError(msg)
 
-    if candidate_equal is None:
-        return
+    return revalidate_successes(attempts, candidate_equal=candidate_equal)
 
-    for success in attempts.successes:
-        _ = EvaluationSuccess(
-            request=success.request,
-            payload=success.payload,
-            evaluation_count=success.evaluation_count,
-            refinement=success.refinement,
-            kernel_diagnostics=success.kernel_diagnostics,
-            candidate_equal=candidate_equal,
+
+def revalidate_successes(
+    attempts: EvaluationAttemptBatch[CandidateT, PayloadT],
+    *,
+    candidate_equal: CandidateEquality[CandidateT] | None,
+) -> EvaluationAttemptBatch[CandidateT, PayloadT]:
+    """Recheck successful slots and retain their validation for feedback.
+
+    Parameters
+    ----------
+    attempts : EvaluationAttemptBatch[CandidateT, PayloadT]
+        Slots after transport or materialization.
+    candidate_equal : CandidateEquality[CandidateT] | None
+        Predicate of the receiving space, or None to keep the original binding.
+
+    Returns
+    -------
+    EvaluationAttemptBatch[CandidateT, PayloadT]
+        Slots in input order. Failures own no candidate comparisons.
+
+    Raises
+    ------
+    TypeError
+        If the predicate does not return a bool.
+    ValueError
+        If a refinement or record contradicts the evaluated request.
+    """
+    if candidate_equal is None or not attempts.successes:
+        return attempts
+
+    return EvaluationAttemptBatch(
+        attempts=(
+            replace(attempt, candidate_equal=candidate_equal)
+            if type(attempt) is EvaluationSuccess
+            else attempt
+            for attempt in attempts.attempts
         )
-
-
-def _requests_match(
-    left_request: EvaluationRequest[CandidateT],
-    right_request: EvaluationRequest[CandidateT],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    if left_request.proposal_id != right_request.proposal_id:
-        return False
-
-    if left_request.proposal_evaluation_spec != right_request.proposal_evaluation_spec:
-        return False
-
-    return candidates_match(
-        left_request.candidate,
-        right_request.candidate,
-        candidate_equal=candidate_equal,
-    )
-
-
-def _success_matches_expected_request(
-    success: EvaluationSuccess[CandidateT, PayloadT],
-    expected_request: EvaluationRequest[CandidateT],
-    *,
-    candidate_equal: CandidateEquality[CandidateT] | None,
-) -> bool:
-    if _requests_match(
-        success.request,
-        expected_request,
-        candidate_equal=candidate_equal,
-    ):
-        return True
-
-    refinement = success.refinement
-    if refinement is None:
-        return False
-
-    if success.request.proposal_id != expected_request.proposal_id:
-        return False
-
-    if (
-        success.request.proposal_evaluation_spec
-        != expected_request.proposal_evaluation_spec
-    ):
-        return False
-
-    if not candidates_match(
-        refinement.source_candidate,
-        expected_request.candidate,
-        candidate_equal=candidate_equal,
-    ):
-        return False
-
-    return candidates_match(
-        success.request.candidate,
-        refinement.refined_candidate,
-        candidate_equal=candidate_equal,
     )

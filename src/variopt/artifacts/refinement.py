@@ -96,49 +96,37 @@ class CandidateRefinement(FrozenGenericSlotsCompat, Generic[CandidateT]):
         refinement.
     refined_candidate : CandidateT
         Candidate that was actually evaluated after refinement.
-    changed_leaf_paths : Sequence[LeafPath], default=()
-        Authoritative structured leaf paths whose canonical values changed
-        during refinement. An empty sequence means the producer reports no
-        changed structured leaf paths; absence of refinement should be
-        represented by omitting refinement on the owning evaluation success
-        or attempt payload.
+    changed_leaf_paths : Sequence[LeafPath] | None
+        Pass None when the producer cannot report paths and the consumer may
+        infer them. An empty sequence explicitly attributes no paths. Otherwise
+        the supplied paths are authoritative.
+
+    Raises
+    ------
+    TypeError
+        If the path sequence or a path segment has an invalid type.
+    ValueError
+        If a path occurs more than once.
     """
 
     source_candidate: CandidateT
     refined_candidate: CandidateT
-    changed_leaf_paths: tuple[LeafPath, ...] = ()
+    changed_leaf_paths: tuple[LeafPath, ...] | None
 
     def __init__(
         self,
         *,
         source_candidate: CandidateT,
         refined_candidate: CandidateT,
-        changed_leaf_paths: Sequence[LeafPath] = (),
+        changed_leaf_paths: Sequence[LeafPath] | None,
     ) -> None:
-        """Create one canonical candidate-refinement payload.
-
-        Parameters
-        ----------
-        source_candidate : CandidateT
-            Candidate before execution-side refinement.
-        refined_candidate : CandidateT
-            Candidate after execution-side refinement.
-        changed_leaf_paths : Sequence[LeafPath], default=()
-            Authoritative structured leaf paths changed by refinement.
-
-        Raises
-        ------
-        TypeError
-            If any leaf path is not a tuple or any path segment is not a
-            canonical ``int`` or ``str``.
-        ValueError
-            If ``changed_leaf_paths`` contains duplicate paths.
-        """
         object.__setattr__(self, "__orig_class__", None)
         object.__setattr__(self, "source_candidate", source_candidate)
         object.__setattr__(self, "refined_candidate", refined_candidate)
         object.__setattr__(
             self,
             "changed_leaf_paths",
-            _normalize_changed_leaf_paths(changed_leaf_paths),
+            None
+            if changed_leaf_paths is None
+            else _normalize_changed_leaf_paths(changed_leaf_paths),
         )
