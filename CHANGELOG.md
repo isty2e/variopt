@@ -46,6 +46,10 @@ format. Stability guarantees for the public surface are documented in the
   its refinement relative to the original proposal, even when the evaluator
   changed the first candidate and the search found no improvement. The cost
   still covers the whole episode.
+- If SciPy returns a non-finite solution and the original point fails,
+  `ScipyMinimizeKernel` returns the best successful probe and counts all
+  evaluations. Previously it discarded successful probes and reported only
+  the cost of failures, which could abort a request-local episode.
 - Type checkers now accept typed children such as `ArraySpace[int, int]`
   and `CategoricalSpace[str]` in `TupleSpace` and `RecordSpace`.
 - With `stop_at_checkpoint_boundary=True`, `Study.run()` and `Study.optimize()`
