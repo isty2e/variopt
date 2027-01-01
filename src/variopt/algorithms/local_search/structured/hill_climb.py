@@ -26,6 +26,8 @@ from ....kernel import (
     RequestLocalEvaluationRunner,
 )
 from ....problem import Problem
+from ..diagnostics import top_level_failure_from_failed_attempts
+from ..episode import finish_local_search
 from .neighborhood import (
     BoundaryT,
     DiscreteLeafSpace,
@@ -43,7 +45,6 @@ from .runtime.episodes import (
 from .runtime.prepared import (
     PreparedStructuredLocalSearchRuntime,
     prepare_structured_local_search_runtime,
-    structured_episode_attempt_batch,
 )
 
 
@@ -172,14 +173,8 @@ class StructuredHillClimbKernel(
         current_success = current_attempt.single_success_or_none()
         if current_success is None:
             failed_attempts.append(current_attempt)
-            return structured_episode_attempt_batch(
-                success=None,
-                failed_attempts=failed_attempts,
-            )
+            return top_level_failure_from_failed_attempts(failed_attempts)
 
-        current_candidate = current_success.candidate
-        current_value = current_success.payload.value
-        current_score = current_success.payload.score
         evaluation_count = current_success.evaluation_count
         completed_steps = 0
         converged = False
@@ -192,10 +187,10 @@ class StructuredHillClimbKernel(
         budget_exhausted = False
         while completed_steps < episode_max_steps:
             improved = False
-            space.validate(current_candidate)
+            space.validate(current_success.candidate)
             for path, leaf_space in leaf_schedule:
                 current_leaf_value = space.leaf_value_at_validated_path(
-                    current_candidate,
+                    current_success.candidate,
                     path,
                 )
                 for replacement in discrete_leaf_neighbors(
@@ -207,7 +202,7 @@ class StructuredHillClimbKernel(
                         break
                     proposed_candidate = (
                         space.replace_leaf_values_in_validated_candidate(
-                            current_candidate,
+                            current_success.candidate,
                             {path: replacement},
                         )
                     )
@@ -222,10 +217,8 @@ class StructuredHillClimbKernel(
                         failed_attempts.append(proposed_attempt)
                         continue
                     proposed_score = proposed_success.payload.score
-                    if proposed_score < current_score:
-                        current_candidate = proposed_success.candidate
-                        current_value = proposed_success.payload.value
-                        current_score = proposed_score
+                    if proposed_score < current_success.payload.score:
+                        current_success = proposed_success
                         completed_steps += 1
                         improved = True
                         break
@@ -246,29 +239,20 @@ class StructuredHillClimbKernel(
             status = KernelStatus.CONVERGED
             message = "no improving leafwise move found"
 
-        refinement = None
-        if completed_steps > 0:
-            refinement = runtime.candidate_refinement(
-                source_candidate=proposal.candidate,
-                refined_candidate=current_candidate,
-            )
-
-        success = runtime.scalar_success(
-            proposal=proposal,
-            proposal_evaluation_spec=proposal_evaluation_spec,
-            candidate=current_candidate,
-            value=current_value,
+        return finish_local_search(
+            request=EvaluationRequest(
+                proposal=proposal, proposal_evaluation_spec=proposal_evaluation_spec
+            ),
+            selected=current_success,
+            space=runtime.neighborhood.space,
+            leaf_paths=runtime.neighborhood.leaf_paths,
             evaluation_count=evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
+            diagnostics=KernelDiagnostics(
                 backend="structured.local_search",
                 method="leafwise_first_improvement",
                 status=status,
                 message=message,
             ),
-            refinement=refinement,
-        )
-        return structured_episode_attempt_batch(
-            success=success,
             failed_attempts=failed_attempts,
         )
 

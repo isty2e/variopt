@@ -1,39 +1,67 @@
 # Candidate Refinement
 
-Candidate refinement is execution-side provenance for a candidate that was
-changed before evaluation.
+Suppose an optimizer proposes `7` and an evaluator repairs it to `5` before
+calling the objective. The optimizer needs to know which proposal finished
+and which point earned the score. Both numbers matter.
 
-It sits between a run method's proposal and the evaluation record:
-
-```text
-RunMethod.ask -> Proposal -> Kernel or evaluator execution
-    -> EvaluationAttemptBatch(EvaluationSuccess or EvaluationFailure slots)
-    -> Study -> RunMethod feedback
-```
-
-The successful attempt remains the semantic result: it owns the evaluated
-request, the payload, and optional refinement metadata. New problem protocols
-normally return request-free payloads; legacy records and observations are
-compatibility projections from that success.
-
-## Candidate Vocabulary
-
-| Term | Owner | Meaning |
+| To find out... | Read | In this example |
 | --- | --- | --- |
-| Proposed candidate | `RunMethod` / `Proposal` | The candidate selected by the search method before execution. |
-| Source candidate | `CandidateRefinement.source_candidate` | The candidate before execution-side refinement. Usually the proposal candidate. |
-| Refined candidate | `CandidateRefinement.refined_candidate` | The candidate after refinement. It must match the aligned success request candidate. |
-| Evaluated candidate | `EvaluationSuccess.request.candidate` | The canonical candidate evaluated by the problem's evaluation protocol. |
-| Accepted candidate | `RunMethod` state | A candidate admitted into optimizer state, such as a CSA bank entry. Not every evaluated candidate is accepted. |
+| What did the optimizer propose? | `success.source_proposal.candidate` | `7` |
+| Which point did the objective evaluate? | `success.request.candidate` or `success.candidate` | `5` |
+| What does the optimizer receive? | `record.request.candidate` and `record.candidate` | `7` and `5` |
+| Did the optimizer keep the point? | The optimizer state after feedback | Depends on the admission rule |
 
-The important invariant is:
+## Reporting a Transformation
 
-```text
-EvaluationSuccess.refinement.refined_candidate == EvaluationSuccess.request.candidate
+A successful attempt owns the request for the evaluated point. If you write
+an evaluator that changes the point, use `request.at_candidate(...)` to retain
+the proposal ID and evaluation spec. Describe the change separately:
+
+```python
+from variopt.artifacts import (
+    CandidateRefinement,
+    EvaluationRequest,
+    EvaluationSuccess,
+    ObservationPayload,
+    Proposal,
+)
+
+issued = EvaluationRequest(proposal=Proposal(candidate=7, proposal_id="p1"))
+success = EvaluationSuccess(
+    request=issued.at_candidate(5),
+    payload=ObservationPayload(value=25.0, score=25.0),
+    refinement=CandidateRefinement(
+        source_candidate=7, refined_candidate=5, changed_leaf_paths=((),)
+    ),
+)
+record = success.scalar_observation()
+assert record.request.candidate == 7
+assert record.candidate == 5
 ```
 
-`EvaluationSuccess`, legacy `EvaluationOutcome` compatibility records, and
-terminal successes validate that invariant when refinement metadata is present.
+The source must match the issued proposal and the refined point must match the
+evaluated request. `Study` checks candidates with `problem.space.candidates_equal`.
+When building artifacts directly, pass that method as `candidate_equal=` if
+Python equality does not return a scalar truth value or compares the wrong
+parts of a candidate.
+
+If you call `tell_attempts()` directly, CSA, the genetic algorithms and
+differential evolution check successful evaluations against the optimizer's
+space. In the example above, the proposal ID must still belong to `7`, even
+if the evaluator considers `7` and `5` equivalent. CSA consumes a failed
+attempt by ID alone and adds no observation to the bank.
+
+Choose `changed_leaf_paths` according to what the evaluator knows:
+
+| Value | Meaning for CSA proposal adaptation |
+| --- | --- |
+| `None` | The paths are unknown. CSA may infer them from the two points. |
+| `()` | Attribute the change to no paths. CSA skips inference. |
+| `((),)` | The scalar root changed. The inner empty tuple is its path. |
+| `((1,),)` | Only the second element of a tuple changed. |
+
+Omit the refinement itself when there is no transformation to report.
+If adaptation is off, CSA ignores the path information.
 
 ## Ownership Boundary
 
@@ -66,58 +94,54 @@ before returning one refined result. To budget outer attempt slots instead, set
 `count_evaluation_cost=False`. See [Study and Execution Models](study-and-execution-models.md)
 for how stale-async runs count slots.
 
-Terminal surfaces preserve provenance as success-aligned metadata:
+## Local Search
 
-- `RunReport.refinements` aligns with `RunReport.successes`; `records` is the
-  legacy payload projection. A projected record's request may preserve the
-  source proposal while its `candidate` is the evaluated candidate.
-- `RunResult.refinements` aligns with `RunResult.successes`; `observations` is
-  the scalar compatibility projection.
-- `NondominatedRunSurface.refinements` aligns with
-  `NondominatedRunSurface.successes`; vector records and frontier records are
-  compatibility projections.
+A local search keeps the payload of the evaluation it selects, including
+that evaluation's `elapsed_seconds`. Its `evaluation_count` includes all the
+probes, even failed ones. If the evaluator repairs the first point and no
+neighbor improves on it, the repair still appears in the result.
 
-When no refinement metadata was recorded, these fields use the compact empty
-tuple. If some successes have refinement and some do not, unrefined positions are
-represented by `None`.
+A path report applies to its own source. If a search starts at `(0, 0)`,
+probes `(1, 0)` and the evaluator repairs the probe to `(0, 1)`, both coordinates
+changed during repair. Only the second changed relative to the original
+proposal. The kernel reports `((1,),)` for that episode. When the selected
+probe started at the original point, the kernel keeps the evaluator's own
+report, including an explicit empty tuple.
 
-## Local Search Behavior
+## Reading and Rebuilding Results
 
-Built-in local-search kernels attach `CandidateRefinement` to successful
-`EvaluationSuccess` values when the episode returns a candidate with changed
-canonical leaf values. Recorded `EvaluationFailure` attempts never receive
-kernel refinement metadata.
+Each entry in `successes` represents one successful attempt. Two entries can
+have identical candidates and scores but different costs or diagnostics.
+`RunResult` selects the first minimum score by default. To select a different
+tied attempt, pass its zero-based position as `best_index`.
+`NondominatedRunSurface` keeps every nondominated occurrence in input order.
 
-For structured spaces, `changed_leaf_paths` is the authoritative set of leaf
-paths reported by the refinement producer. A scalar leaf uses the root path
-`()`, so a scalar change is reported as `changed_leaf_paths=((),)`.
+Use `RunReport.from_records()`, `RunResult.from_observations()` or
+`NondominatedRunSurface.from_records()` to import an existing history. A
+record's candidate must be the evaluated point. Its request can refer to
+either endpoint of the refinement, never a third point. Custom records must
+already refer to the issued proposal to serve as feedback.
 
-An empty `changed_leaf_paths` sequence means the producer is explicitly reporting
-no changed structured leaf paths. It is not a request for downstream inference.
-If a custom component cannot provide reliable path metadata and wants a
-downstream optimizer to infer paths, it should omit refinement metadata for that
-outcome.
+Keep a custom record's request and candidate stable while a success or report
+uses it. `RunReport` checks the record when you construct the report and
+retains the record itself. It does not copy your candidates. To correct a
+record, create a new one and call `success.with_payload(new_record)`.
 
-## CSA Adaptation Behavior
+Pickle omits the equality function. A custom serializer must preserve the
+proposal ID, evaluation spec and shared references to the requested and
+evaluated candidates. Pickle stores built-in integers and floats by value,
+so these must retain their exact type and value, including the sign of zero.
+To replace a record after transport, pass
+`candidate_equal=problem.space.candidates_equal` to `with_payload`.
 
-CSA uses refinement paths only for proposal-adaptation feedback.
-
-- If `CandidateRefinement.changed_leaf_paths` is present, CSA treats those paths
-  as authoritative local-displacement feedback.
-- If refinement metadata is absent, CSA may fall back to comparing the proposed
-  and evaluated candidates when the search space can expose structured leaf
-  differences.
-- If the explicit path set is empty, CSA records no local displacement and does
-  not infer paths from the candidate values.
-- If CSA proposal adaptation is disabled, refinement path metadata is ignored.
-
-This does not change CSA bank admission, candidate scoring, evaluation budget
-accounting, or checkpoint semantics.
+If you already have successes, pass `successes=` to the constructor to keep
+their individual costs and diagnostics. To change refinement information,
+replace the affected success and rebuild the history. The `refinements` view
+is empty when no success has a refinement. Otherwise it has one entry per
+success, with `None` for unrefined attempts.
 
 ## Current Limitations
 
-- `CandidateRefinement` does not represent "refined candidate, but unknown path
-  attribution" as a third state distinct from "no changed paths".
 - Terminal result surfaces are not optimizer checkpoints and do not currently
   define `to_dict()` / `from_dict()` serialization.
 - Durable local-search memory across episodes belongs to `RunMethod` state, not

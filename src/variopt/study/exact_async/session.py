@@ -320,7 +320,7 @@ class StudyExactAsyncStepSession(
             _ = self.wait()
 
         attempts = finalize_ordered_attempts(self.ordered_attempts)
-        validate_aligned_attempts(
+        attempts = validate_aligned_attempts(
             self.requests,
             attempts,
             candidate_equal=self.candidate_equal,

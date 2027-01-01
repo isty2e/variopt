@@ -304,10 +304,8 @@ def execute_request_local_episode(
     if attempt.evaluation_count != runner.consumed_evaluations:
         msg = "request-local episode cost disagrees with worker-local consumption"
         raise ValueError(msg)
-    validate_aligned_attempts(
+    return validate_aligned_attempts(
         (episode.request,),
         attempt,
         candidate_equal=problem.space.candidates_equal,
     )
-
-    return attempt

@@ -3,7 +3,7 @@
 import pickle
 
 import pytest
-from typing_extensions import TypeVar, override
+from typing_extensions import override
 
 from tests.study_support import (
     BatchQueueOptimizer,
@@ -21,8 +21,6 @@ from variopt import (
     UnsupportedEvaluationFailureError,
 )
 from variopt.artifacts import EvaluationSuccess
-
-OutcomeCandidateT = TypeVar("OutcomeCandidateT")
 
 
 def _request(candidate: int, proposal_id: str) -> EvaluationRequest[int]:
@@ -92,15 +90,12 @@ class AttemptAwareBatchQueueOptimizer(OutcomeAwareBatchQueueOptimizer):
     def tell_attempts(
         self,
         state: BatchQueueOptimizerState,
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[int]],
+        attempts: EvaluationAttemptBatch[int, Observation[int]],
     ) -> BatchQueueOptimizerState:
         self.failure_history += (
             tuple(failure.proposal_id for failure in attempts.failures),
         )
-        success_attempts: EvaluationAttemptBatch[
-            OutcomeCandidateT,
-            Observation[int],
-        ] = EvaluationAttemptBatch(attempts=attempts.successes)
+        success_attempts = EvaluationAttemptBatch(attempts=attempts.successes)
         return super().tell_attempts(state, success_attempts)
 
 

@@ -16,7 +16,7 @@ from .artifacts import (
     Proposal,
     ProposalEvaluationSpec,
 )
-from .artifacts.records import RequestAlignedEvaluationRecord
+from .artifacts.records import RequestAlignedEvaluationRecord, is_request_aligned_record
 from .outcomes import EvaluationOutcome
 from .problem import Problem
 from .typevars import CandidateT
@@ -56,7 +56,7 @@ def evaluate_request_payload(
     problem: Problem[BoundaryT, CandidateT, PayloadT],
     request: EvaluationRequest[CandidateT],
 ) -> PayloadT:
-    """Execute one validated request into a request-free payload.
+    """Validate the candidate and return the protocol's payload.
 
     Parameters
     ----------
@@ -68,11 +68,28 @@ def evaluate_request_payload(
     Returns
     -------
     PayloadT
-        Request-free payload produced by the problem protocol.
+        Payload produced by the protocol, before record alignment checks.
     """
     candidate = request.candidate
     problem.space.validate(candidate)
     return problem.evaluation_protocol.evaluate_request(request)
+
+
+def _bind_success(
+    problem: Problem[BoundaryT, CandidateT, PayloadT],
+    request: EvaluationRequest[CandidateT],
+    payload: PayloadT,
+) -> EvaluationSuccess[CandidateT, PayloadT]:
+    """Check record ownership before any coordinator or transport step."""
+    return EvaluationSuccess(
+        request=request,
+        payload=payload,
+        candidate_equal=(
+            problem.space.candidates_equal
+            if is_request_aligned_record(payload)
+            else None
+        ),
+    )
 
 
 def evaluate_request_success(
@@ -92,13 +109,11 @@ def evaluate_request_success(
     Returns
     -------
     EvaluationSuccess[CandidateT, PayloadT]
-        Request-owned successful attempt carrying a request-free payload.
+        Successful attempt bound to the request. If the protocol returned a
+        record, the problem space determines whether its candidates match.
     """
-    return EvaluationSuccess(
-        request=request,
-        payload=evaluate_request_payload(problem=problem, request=request),
-        evaluation_count=1,
-    )
+    payload = evaluate_request_payload(problem=problem, request=request)
+    return _bind_success(problem, request, payload)
 
 
 @overload
@@ -268,15 +283,15 @@ def evaluate_request_attempt(
     Returns
     -------
     EvaluationAttemptBatch[CandidateT, PayloadT]
-        One-slot attempt batch containing either a request-owned success with the
-        request-free payload or a recorded user-code evaluation failure.
+        One-slot batch containing a request-owned success or a recorded
+        user-code evaluation failure.
 
     Notes
     -----
-    Candidate validation happens before the user-code call and remains a hard
-    failure. Only ``Exception`` raised while invoking the user evaluation
-    protocol is recorded; ``BaseException`` subclasses such as
-    ``KeyboardInterrupt`` and ``SystemExit`` escape.
+    Candidate validation before the call and record alignment afterwards
+    remain hard failures. Only exceptions raised by the evaluation protocol
+    that derive from ``Exception`` are recorded. ``KeyboardInterrupt`` and
+    ``SystemExit`` escape.
     """
     candidate = request.candidate
     problem.space.validate(candidate)
@@ -293,13 +308,7 @@ def evaluate_request_attempt(
         )
 
     return PayloadEvaluationAttemptBatch(
-        attempts=(
-            EvaluationSuccess(
-                request=request,
-                payload=payload,
-                evaluation_count=1,
-            ),
-        ),
+        attempts=(_bind_success(problem, request, payload),),
     )
 
 

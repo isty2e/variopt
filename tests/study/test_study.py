@@ -3,7 +3,7 @@
 import pickle
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Protocol, TypeAlias, TypeVar, cast, runtime_checkable
+from typing import Protocol, TypeAlias, cast, runtime_checkable
 
 import pytest
 from typing_extensions import override
@@ -81,7 +81,6 @@ from variopt.kernel import (
 )
 from variopt.study.common import CheckpointSafeRunSnapshot, build_evaluation_requests
 from variopt.study.execution import (
-    _supports_direct_scalar_sequential_path,
     evaluate_attempts_sync,
     materialize_scalar_run_result,
 )
@@ -118,7 +117,6 @@ SpaceOwnedEqualityStudy: TypeAlias = Study[
     ObservationPayload,
     Observation[SpaceOwnedEqualityCandidate],
 ]
-TestOutcomeCandidateT = TypeVar("TestOutcomeCandidateT")
 
 
 @runtime_checkable
@@ -212,7 +210,7 @@ class TellFailingFailureRecordingBatchQueueOptimizer(
     def tell_attempts(
         self,
         state: FailureRecordingBatchQueueOptimizerState,
-        attempts: EvaluationAttemptBatch[TestOutcomeCandidateT, Observation[int]],
+        attempts: EvaluationAttemptBatch[int, Observation[int]],
     ) -> FailureRecordingBatchQueueOptimizerState:
         tell_call = len(state.tell_history) + 1
         if tell_call != self._fail_on_tell_call:
@@ -627,7 +625,9 @@ class StudyTests:
             BatchQueueOptimizerState,
             Observation[int],
         ](
-            partial_report=RunReport[int, Observation[int]](evaluation_count=0),
+            partial_report=RunReport[int, Observation[int]](
+                successes=(), evaluation_count=0
+            ),
             partial_state=partial_state,
             checkpoint_safe_report=None,
             checkpoint_safe_state=None,
@@ -699,7 +699,9 @@ class StudyTests:
             BatchQueueOptimizerState,
             Observation[int],
         ](
-            partial_report=RunReport[int, Observation[int]](evaluation_count=0),
+            partial_report=RunReport[int, Observation[int]](
+                successes=(), evaluation_count=0
+            ),
             partial_state=BatchQueueOptimizerState(remaining_batches=()),
             checkpoint_safe_report=None,
             checkpoint_safe_state=None,
@@ -1220,21 +1222,21 @@ class StudyTests:
         assert len(result.trace.events) == 2
         assert result.refinements == ()
 
+    @pytest.mark.parametrize("objective", [SquareObjective(), square_objective_value])
     def test_optimize_uses_direct_scalar_sequential_fast_path(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        objective: SquareObjective | Callable[[int], float],
     ) -> None:
-        def fail_evaluate_step(*args: object, **kwargs: object) -> object:
+        def fail_generic_path(*args: object, **kwargs: object) -> None:
             _ = args, kwargs
-            raise AssertionError("generic evaluate_step should not be called")
+            pytest.fail("direct evaluation should not use the generic execution path")
 
-        monkeypatch.setattr(
-            "variopt.study.execution.evaluate_step",
-            fail_evaluate_step,
-        )
+        monkeypatch.setattr("variopt.study.execution.run", fail_generic_path)
+        monkeypatch.setattr("variopt.study.execution.evaluate_step", fail_generic_path)
         problem = Problem(
             space=IntegerSpace(low=0, high=10),
-            objective=SquareObjective(),
+            objective=objective,
         )
         optimizer = BatchQueueOptimizer(
             proposal_batches=[
@@ -1358,10 +1360,7 @@ class StudyTests:
             def tell_attempts(
                 self,
                 state: CSAEngineState[int],
-                attempts: EvaluationAttemptBatch[
-                    TestOutcomeCandidateT,
-                    Observation[int],
-                ],
+                attempts: EvaluationAttemptBatch[int, Observation[int]],
             ) -> CSAEngineState[int]:
                 seen_attempt_counts.append(attempts.attempt_count)
                 return super().tell_attempts(state, attempts)
@@ -1401,10 +1400,7 @@ class StudyTests:
         def record_tell_attempts(
             self: CSAOptimizer[int, int],
             state: CSAEngineState[int],
-            attempts: EvaluationAttemptBatch[
-                TestOutcomeCandidateT,
-                Observation[int],
-            ],
+            attempts: EvaluationAttemptBatch[int, Observation[int]],
         ) -> CSAEngineState[int]:
             seen_attempt_counts.append(attempts.attempt_count)
             return original_tell_attempts(self, state, attempts)
@@ -1581,7 +1577,9 @@ class StudyTests:
             changed_leaf_paths=((),),
         )
 
-        updated_result = replace(result, refinements=(refinement,))
+        updated_result = replace(
+            result, successes=(replace(result.successes[0], refinement=refinement),)
+        )
 
         assert result.refinements == ()
         assert updated_result.refinements == (refinement,)
@@ -1959,33 +1957,6 @@ class StudyTests:
                 batch_size=2,
                 execution_model=SEQUENTIAL_EXECUTION_MODEL,
             )
-
-    def test_callable_objective_remains_eligible_for_the_scalar_fast_path(
-        self,
-    ) -> None:
-        problem = Problem(
-            space=IntegerSpace(low=0, high=10),
-            objective=square_objective_value,
-        )
-        optimizer = BatchQueueOptimizer(
-            proposal_batches=[(Proposal(candidate=4, proposal_id="p-1"),)],
-        )
-        evaluator = SequentialEvaluator[int, int]()
-        study = Study(problem=problem, run_method=optimizer, evaluator=evaluator)
-
-        result, _ = study.optimize(
-            max_evaluations=1,
-            execution_model=SEQUENTIAL_EXECUTION_MODEL,
-        )
-
-        assert result.evaluation_count == 1
-        assert result.best_observation is not None
-        assert result.best_observation.candidate == 4
-        assert result.best_observation.value == 16.0
-        assert _supports_direct_scalar_sequential_path(
-            study,
-            execution_model=SEQUENTIAL_EXECUTION_MODEL,
-        )
 
     def test_run_returns_terminal_run_report_for_scalar_observations(self) -> None:
         problem = Problem(

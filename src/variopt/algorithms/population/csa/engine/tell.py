@@ -6,8 +6,9 @@ from dataclasses import replace
 import numpy as np
 from typing_extensions import assert_never
 
+from .....artifacts.alignment import proposals_match
 from .....diversity import DiversityMetric
-from .....spaces import LeafPath
+from .....spaces import CandidateEquality, LeafPath
 from .....typevars import CandidateT
 from ..banking.bank import BankEntry
 from ..banking.growth.logic import advance_growth_state
@@ -50,6 +51,7 @@ def apply_tell(
     engine_state: CSAEngineState[CandidateT],
     evaluations: Sequence[CSAProposalEvaluation[CandidateT]],
     *,
+    candidate_equal: CandidateEquality[CandidateT],
     bank_capacity: int,
     diversity_metric: DiversityMetric[CandidateT],
     cutoff_schedule: CSACutoffSchedule,
@@ -72,6 +74,8 @@ def apply_tell(
     evaluations : Sequence[CSAProposalEvaluation[CandidateT]]
         Successful feedback to assimilate without discarding logical evaluation
         cost or explicit refinement metadata.
+    candidate_equal : CandidateEquality[CandidateT]
+        Space equality for comparing pending and returned proposals.
     bank_capacity : int
         Base bank capacity used by growth logic.
     diversity_metric : DiversityMetric[CandidateT]
@@ -105,22 +109,6 @@ def apply_tell(
     ValueError
         If observations do not align with the pending proposal set.
     """
-    if engine_state.banking_state.refresh_state is not None:
-        return apply_refresh_tell(
-            engine_state,
-            evaluations,
-            diversity_metric=diversity_metric,
-            cutoff_schedule=cutoff_schedule,
-            refresh_policy=refresh_policy,
-            infer_average_distance=infer_average_distance,
-            infer_score_gap=infer_score_gap,
-        )
-
-    bank_was_full = (
-        engine_state.banking_state.bank.is_full
-        and engine_state.progression_state.cutoff_is_initialized
-    )
-    committed_generation = False
     consumed_ids: set[str] = set()
     validated_evaluations: list[CSAProposalEvaluation[CandidateT]] = []
 
@@ -142,13 +130,32 @@ def apply_tell(
             msg = "observation does not correspond to a pending proposal"
             raise ValueError(msg)
 
-        if pending_proposal != observation.proposal:
+        if not proposals_match(
+            pending_proposal, observation.proposal, candidate_equal=candidate_equal
+        ):
             msg = "observation proposal does not match the pending proposal"
             raise ValueError(msg)
 
         consumed_ids.add(proposal_id)
         validated_evaluations.append(evaluation)
 
+    if engine_state.banking_state.refresh_state is not None:
+        return _apply_refresh_tell(
+            engine_state,
+            validated_evaluations,
+            consumed_ids=consumed_ids,
+            diversity_metric=diversity_metric,
+            cutoff_schedule=cutoff_schedule,
+            refresh_policy=refresh_policy,
+            infer_average_distance=infer_average_distance,
+            infer_score_gap=infer_score_gap,
+        )
+
+    bank_was_full = (
+        engine_state.banking_state.bank.is_full
+        and engine_state.progression_state.cutoff_is_initialized
+    )
+    committed_generation = False
     next_pending_proposals = engine_state.pending_proposals.remove_many(consumed_ids)
     next_generation_state = engine_state.generation_state
     if next_generation_state.is_active:
@@ -373,70 +380,19 @@ def apply_tell(
     return engine_state
 
 
-def apply_refresh_tell(
+def _apply_refresh_tell(
     engine_state: CSAEngineState[CandidateT],
     evaluations: Sequence[CSAProposalEvaluation[CandidateT]],
     *,
+    consumed_ids: set[str],
     diversity_metric: DiversityMetric[CandidateT],
     cutoff_schedule: CSACutoffSchedule,
     refresh_policy: CSARefreshPolicy,
     infer_average_distance: InferAverageDistance[CandidateT],
     infer_score_gap: InferScoreGap[CandidateT],
 ) -> CSAEngineState[CandidateT]:
-    """Apply one tell batch while refresh collection is active.
-
-    Parameters
-    ----------
-    engine_state : CSAEngineState[CandidateT]
-        Current CSA engine state with refresh collection active.
-    evaluations : Sequence[CSAProposalEvaluation[CandidateT]]
-        Successful feedback to assimilate into the refresh payload.
-    diversity_metric : DiversityMetric[CandidateT]
-        Diversity metric used if refresh completes immediately.
-    cutoff_schedule : CSACutoffSchedule
-        Cutoff schedule used if refresh completes immediately.
-    refresh_policy : CSARefreshPolicy
-        Refresh policy applied when refresh completion is triggered.
-    infer_average_distance : InferAverageDistance[CandidateT]
-        Callback that computes refreshed average distance.
-    infer_score_gap : InferScoreGap[CandidateT]
-        Callback that computes refreshed score gap.
-
-    Returns
-    -------
-    CSAEngineState[CandidateT]
-        Engine state after assimilating refresh observations.
-
-    Raises
-    ------
-    ValueError
-        If observations do not align with the pending proposal set.
-    """
-    assert engine_state.banking_state.refresh_state is not None
-    consumed_ids: set[str] = set()
-
     for evaluation in evaluations:
         observation = evaluation.observation
-        proposal_id = observation.proposal.proposal_id
-        if proposal_id is None:
-            msg = (
-                "observations supplied to CSAOptimizer.tell must reference proposal ids"
-            )
-            raise ValueError(msg)
-
-        if proposal_id in consumed_ids:
-            msg = "observations supplied to tell must have distinct proposal ids"
-            raise ValueError(msg)
-
-        pending_proposal = engine_state.pending_proposals.get(proposal_id)
-        if pending_proposal is None:
-            msg = "observation does not correspond to a pending proposal"
-            raise ValueError(msg)
-
-        if pending_proposal != observation.proposal:
-            msg = "observation proposal does not match the pending proposal"
-            raise ValueError(msg)
-
         refresh_state = engine_state.banking_state.refresh_state
         assert refresh_state is not None
         engine_state = replace(
@@ -446,7 +402,6 @@ def apply_refresh_tell(
                 refresh_state=refresh_state.append_observation(observation),
             ),
         )
-        consumed_ids.add(proposal_id)
 
     engine_state = engine_state.consume_pending_proposals(consumed_ids)
     engine_state = replace(

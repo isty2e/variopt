@@ -13,12 +13,12 @@ from ....diversity import DiversityMetric
 from ....execution import (
     ExecutionModel,
 )
-from ....methods import RunMethod
 from ....operators import VariationOperator
 from ....randomness import RandomSeed, RandomStateSnapshot
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import PermutationSpace, SearchSpace
 from ....typevars import CandidateT
+from ..feedback import PopulationRunMethod
 from ..generational_ga.lifecycle import (
     GENERATIONAL_GA_EXECUTION_MODELS,
     GenerationalGAGenerationCommit,
@@ -42,10 +42,8 @@ BoundaryT = TypeVar("BoundaryT")
 @dataclass(frozen=True, slots=True)
 class SpeciesConservingGeneticAlgorithmOptimizer(
     FrozenGenericSlotsCompat,
-    RunMethod[
-        GenerationalGAOptimizerState[CandidateT],
-        Proposal[CandidateT],
-        Observation[CandidateT],
+    PopulationRunMethod[
+        GenerationalGAOptimizerState[CandidateT], BoundaryT, CandidateT
     ],
     Generic[BoundaryT, CandidateT],
 ):
@@ -300,6 +298,7 @@ class SpeciesConservingGeneticAlgorithmOptimizer(
             state,
             observations,
             population_size=self.population_size,
+            candidate_equal=self.space.candidates_equal,
             build_next_population=self._build_next_population,
             variant=GenerationalGAVariant.SPECIES,
         )

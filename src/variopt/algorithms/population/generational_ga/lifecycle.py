@@ -9,6 +9,7 @@ import numpy as np
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....artifacts import Observation, Proposal
+from ....artifacts.alignment import proposals_match
 from ....execution import (
     EXACT_ASYNC_EXECUTION_MODEL,
     SEQUENTIAL_EXECUTION_MODEL,
@@ -21,6 +22,7 @@ from ....randomness import (
     random_state_choice_indices_without_replacement,
 )
 from ....sampling import CandidateSampler
+from ....spaces import CandidateEquality
 from ....typevars import CandidateT
 from .state import (
     GenerationalGAMemberBuffer,
@@ -270,6 +272,7 @@ def tell_generational_ga(
     observations: Sequence[Observation[CandidateT]],
     *,
     population_size: int,
+    candidate_equal: CandidateEquality[CandidateT],
     build_next_population: GenerationalGAGenerationCommitter[CandidateT],
     variant: GenerationalGAVariant,
 ) -> GenerationalGAOptimizerState[CandidateT]:
@@ -283,6 +286,8 @@ def tell_generational_ga(
         Observations aligned with the currently pending proposals.
     population_size : int
         Number of members required for a complete population/generation.
+    candidate_equal : CandidateEquality[CandidateT]
+        Space equality for matching pending proposals after transport.
     build_next_population : GenerationalGAGenerationCommitter[CandidateT]
         Variant-local survival policy hook.
     variant : GenerationalGAVariant
@@ -314,7 +319,9 @@ def tell_generational_ga(
         observation_tuple,
         strict=True,
     ):
-        if observation.proposal != proposal:
+        if not proposals_match(
+            proposal, observation.proposal, candidate_equal=candidate_equal
+        ):
             msg = "observations must align with pending proposal order"
             raise ValueError(msg)
 

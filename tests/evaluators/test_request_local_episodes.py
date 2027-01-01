@@ -243,6 +243,7 @@ class ConfiguredEpisodeKernel(
                 refinement = CandidateRefinement(
                     source_candidate=episode.request.candidate,
                     refined_candidate=final_attempt.request.candidate,
+                    changed_leaf_paths=(),
                 )
             return EvaluationAttemptBatch(
                 attempts=(

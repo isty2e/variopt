@@ -100,6 +100,30 @@ class EvaluationRequest(
         """
         return self.proposal.proposal_id
 
+    def at_candidate(
+        self: "EvaluationRequest[CandidateT]",
+        candidate: CandidateT,
+    ) -> "EvaluationRequest[CandidateT]":
+        """Bind an evaluated point to this request's proposal ID and spec.
+
+        Parameters
+        ----------
+        candidate : CandidateT
+            Point whose evaluation produced the payload.
+
+        Returns
+        -------
+        EvaluationRequest[CandidateT]
+            Request for the evaluated point. The original request is reused
+            only if it already owns that exact candidate object.
+        """
+        if self.candidate is candidate:
+            return self
+        return EvaluationRequest(
+            proposal=Proposal(candidate=candidate, proposal_id=self.proposal_id),
+            proposal_evaluation_spec=self.proposal_evaluation_spec,
+        )
+
 
 class InteractionEvaluationSpec(ABC):
     """Marker base class for interaction-aware evaluation metadata.

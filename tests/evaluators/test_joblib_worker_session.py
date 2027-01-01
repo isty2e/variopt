@@ -109,7 +109,7 @@ class ProcessIdentityObjective(Objective[int]):
         return float(os.getpid())
 
 
-class FiniteProposalMethod(RunMethod[int, Proposal[int], Observation[int]]):
+class FiniteProposalMethod(RunMethod[int, int, Observation[int]]):
     """Emit integer proposals until a fixed state limit."""
 
     def __init__(self, limit: int) -> None:

@@ -17,7 +17,6 @@ from ..artifacts import (
     EvaluationSuccess,
     Observation,
     ObservationPayload,
-    Proposal,
     RunReport,
     RunResult,
     Trace,
@@ -134,7 +133,7 @@ class StudyExecutionOwner(
         self,
     ) -> RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]:
         """Return the configured run method."""
@@ -178,7 +177,7 @@ class DirectScalarSequentialStudyOwner(
     @property
     def run_method(
         self,
-    ) -> RunMethod[RunMethodStateT, Proposal[CandidateT], Observation[CandidateT]]:
+    ) -> RunMethod[RunMethodStateT, CandidateT, Observation[CandidateT]]:
         """Return the configured run method."""
         ...
 
@@ -348,28 +347,6 @@ def _lower_request_local_hint(
     )
 
 
-def _rebind_attempt_candidate_equality(
-    attempts: EvaluationAttemptBatch[CandidateT, StudyPayloadT],
-    *,
-    candidate_equal: CandidateEquality[CandidateT],
-) -> EvaluationAttemptBatch[CandidateT, StudyPayloadT]:
-    """Bind coordinator-owned equality after evaluator-owned execution."""
-    if len(attempts.successes) == 0:
-        return attempts
-
-    rebound_attempts = list(attempts.attempts)
-    for success_index, success in zip(
-        attempts.success_indices,
-        attempts.successes,
-        strict=True,
-    ):
-        rebound_attempts[success_index] = success.with_payload(
-            success.payload,
-            candidate_equal=candidate_equal,
-        )
-    return EvaluationAttemptBatch(attempts=rebound_attempts)
-
-
 def _evaluate_request_local_episode_batch(
     study: StudyExecutionOwner[
         BoundaryT,
@@ -457,12 +434,8 @@ def _evaluate_request_local_episode_batch(
             study.problem,
             episodes,
         )
-        validate_aligned_attempts(
+        attempts = validate_aligned_attempts(
             requests,
-            attempts,
-            candidate_equal=study.problem.space.candidates_equal,
-        )
-        attempts = _rebind_attempt_candidate_equality(
             attempts,
             candidate_equal=study.problem.space.candidates_equal,
         )
@@ -957,12 +930,11 @@ def _evaluate_step_feedback(
                 query.problem,
                 query_requests,
             )
-            validate_aligned_attempts(
+            return validate_aligned_attempts(
                 query_requests,
                 attempts,
                 candidate_equal=study.problem.space.candidates_equal,
             )
-            return attempts
     else:
         if not supports_attempt_batches(attempt_evaluator):
             msg = "sync execution models require evaluator.evaluate_attempts"
@@ -982,12 +954,11 @@ def _evaluate_step_feedback(
                 attempt_evaluator=attempt_evaluator,
                 requests=query_requests,
             )
-            validate_aligned_attempts(
+            return validate_aligned_attempts(
                 query_requests,
                 attempts,
                 candidate_equal=study.problem.space.candidates_equal,
             )
-            return attempts
 
     request_local_result = _evaluate_request_local_episode_batch(
         study,
@@ -1005,7 +976,7 @@ def _evaluate_step_feedback(
         # DirectKernel returns the runner's already-validated batch unchanged.
         # Subclasses may replace it, so their output remains a separate boundary.
         if type(study.kernel) is not DirectKernel:
-            validate_aligned_attempts(
+            kernel_attempts = validate_aligned_attempts(
                 top_level_requests,
                 kernel_attempts,
                 candidate_equal=study.problem.space.candidates_equal,
@@ -1375,6 +1346,8 @@ def materialize_scalar_run_result(
     """
     successes: list[EvaluationSuccess[CandidateT, ObservationPayload]] = []
     for success in run_report.successes:
+        if candidate_equal is not None:
+            success = replace(success, candidate_equal=candidate_equal)
         payload = success.payload
         if isinstance(payload, Observation):
             scalar_payload = ObservationPayload(
@@ -1388,23 +1361,13 @@ def materialize_scalar_run_result(
                 "use Study.run for non-scalar feedback records"
             )
             raise TypeError(msg)
-        successes.append(
-            EvaluationSuccess(
-                request=success.request,
-                payload=scalar_payload,
-                evaluation_count=success.evaluation_count,
-                refinement=success.refinement,
-                kernel_diagnostics=success.kernel_diagnostics,
-                candidate_equal=candidate_equal,
-            ),
-        )
+        successes.append(success.with_payload(scalar_payload))
 
     return RunResult[CandidateT].from_successes(
         successes=tuple(successes),
         evaluation_count=run_report.evaluation_count,
         trace=run_report.trace,
         failures=run_report.failures,
-        candidate_equal=None,
     )
 
 

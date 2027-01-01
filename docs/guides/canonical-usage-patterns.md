@@ -153,7 +153,7 @@ class QueueState:
     tell_history: tuple[tuple[LabelRecord, ...], ...] = ()
 
 
-class QueueOptimizer(RunMethod[QueueState, Proposal[int], LabelRecord]):
+class QueueOptimizer(RunMethod[QueueState, int, LabelRecord]):
     def __init__(self, proposal_batches: list[tuple[Proposal[int], ...]]) -> None:
         self._initial_batches = tuple(tuple(batch) for batch in proposal_batches)
 
@@ -187,11 +187,11 @@ class QueueOptimizer(RunMethod[QueueState, Proposal[int], LabelRecord]):
     def tell(
         self,
         state: QueueState,
-        records: Sequence[LabelRecord],
+        observations: Sequence[LabelRecord],
     ) -> QueueState:
         return QueueState(
             remaining_batches=state.remaining_batches,
-            tell_history=state.tell_history + (tuple(records),),
+            tell_history=state.tell_history + (tuple(observations),),
         )
 
 

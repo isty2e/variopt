@@ -37,7 +37,7 @@ from variopt.algorithms.population.csa.generation.proposal import CSAProposalPol
 from variopt.artifacts import EvaluationSuccess
 
 
-class EqualityHostileCandidate:
+class EqualityHostileCandidate(int):
     """Candidate that fails the test if candidate equality is used accidentally."""
 
     def __eq__(self, other: object) -> bool:
@@ -68,15 +68,6 @@ def _failure(request: EvaluationRequest[int]) -> EvaluationFailure[int]:
     return EvaluationFailure[int].from_exception(
         request=request,
         exception=ValueError(f"candidate failed: {request.candidate}"),
-    )
-
-
-def _hostile_failure(
-    request: EvaluationRequest[EqualityHostileCandidate],
-) -> EvaluationFailure[EqualityHostileCandidate]:
-    return EvaluationFailure[EqualityHostileCandidate].from_exception(
-        request=request,
-        exception=ValueError("candidate failed"),
     )
 
 
@@ -205,8 +196,10 @@ class CSALifecycleTests(CSAOptimizerTestCase):
         )
         assert optimizer.optimizer.is_checkpoint_safe_state(optimizer.engine_state)
 
+    @pytest.mark.parametrize("paths", [None, (), ((),)])
     def test_generated_success_preserves_attempt_metadata_until_bank_commit(
         self,
+        paths: tuple[tuple[int | str, ...], ...] | None,
     ) -> None:
         problem = Problem(
             space=ScriptedIntegerSpace((1, 2, 3, 4)),
@@ -235,15 +228,18 @@ class CSALifecycleTests(CSAOptimizerTestCase):
         self.fill_bank(optimizer=optimizer, problem=problem, evaluator=evaluator)
         proposals = optimizer.ask(batch_size=2)
         requests = tuple(_request(proposal) for proposal in proposals)
-        first_success = _success(requests[0])
+        evaluated = EvaluationRequest(
+            proposal=Proposal(candidate=3, proposal_id=requests[0].proposal_id),
+        )
+        first_success = _success(evaluated)
         first_success = EvaluationSuccess(
             request=first_success.request,
             payload=first_success.payload,
             evaluation_count=7,
             refinement=CandidateRefinement(
                 source_candidate=requests[0].candidate,
-                refined_candidate=requests[0].candidate,
-                changed_leaf_paths=(),
+                refined_candidate=evaluated.candidate,
+                changed_leaf_paths=paths,
             ),
         )
 
@@ -257,7 +253,9 @@ class CSALifecycleTests(CSAOptimizerTestCase):
         )
         assert len(buffered_evaluations) == 1
         assert buffered_evaluations[0].evaluation_count == 7
-        assert buffered_evaluations[0].refinement_changed_leaf_paths == ()
+        assert buffered_evaluations[0].observation.proposal == proposals[0]
+        assert buffered_evaluations[0].observation.candidate == 3
+        assert buffered_evaluations[0].refinement_changed_leaf_paths == paths
         first_proposal_id = proposals[0].proposal_id
         assert first_proposal_id is not None
         assert (
@@ -531,17 +529,15 @@ class CSALifecycleTests(CSAOptimizerTestCase):
             random_state=0,
         )
         proposals = optimizer.ask(batch_size=1)
-        failure_request: EvaluationRequest[EqualityHostileCandidate] = (
-            EvaluationRequest(
-                proposal=Proposal(
-                    candidate=EqualityHostileCandidate(),
-                    proposal_id=proposals[0].proposal_id,
-                ),
-            )
+        failure_request = _request(
+            Proposal(
+                candidate=EqualityHostileCandidate(99),
+                proposal_id=proposals[0].proposal_id,
+            ),
         )
-        attempts: EvaluationAttemptBatch[EqualityHostileCandidate, Observation[int]] = (
+        attempts: EvaluationAttemptBatch[int, Observation[int]] = (
             EvaluationAttemptBatch(
-                attempts=(_hostile_failure(failure_request),),
+                attempts=(_failure(failure_request),),
             )
         )
 

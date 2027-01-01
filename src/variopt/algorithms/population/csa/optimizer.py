@@ -11,7 +11,6 @@ from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....artifacts import (
     EvaluationAttemptBatch,
-    EvaluationSuccess,
     Observation,
     Proposal,
 )
@@ -29,7 +28,6 @@ from ....execution import (
 )
 from ....json_types import JSONDict, JSONValue
 from ....kernel import ProposalLocalSearchContext
-from ....methods import RunMethod
 from ....randomness import (
     RandomSeed,
     RandomStateSnapshot,
@@ -50,6 +48,7 @@ from ....spaces.structured import (
 )
 from ....spaces.types import SpaceCandidateValue
 from ....typevars import CandidateT
+from ..feedback import PopulationRunMethod
 from .banking.bank import Bank, BankEntry
 from .banking.clustering import CSAClusteringState
 from .banking.growth import CSABankGrowthState
@@ -97,7 +96,6 @@ from .selection.state import SeedSelectionState
 from .trace.events.state import CSAEventTraceState
 
 BoundaryT = TypeVar("BoundaryT")
-OutcomeCandidateT = TypeVar("OutcomeCandidateT")
 StructuredBoundaryT = TypeVar("StructuredBoundaryT")
 StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue)
 
@@ -105,11 +103,7 @@ StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue
 @dataclass(frozen=True, slots=True)
 class CSAOptimizer(
     FrozenGenericSlotsCompat,
-    RunMethod[
-        CSAEngineState[CandidateT],
-        Proposal[CandidateT],
-        Observation[CandidateT],
-    ],
+    PopulationRunMethod[CSAEngineState[CandidateT], BoundaryT, CandidateT],
     Generic[BoundaryT, CandidateT],
 ):
     """Stateless CSA optimizer over an explicit immutable engine state.
@@ -726,16 +720,16 @@ class CSAOptimizer(
     def _tell_successes(
         self,
         state: CSAEngineState[CandidateT],
-        successes: Sequence[
-            EvaluationSuccess[OutcomeCandidateT, Observation[CandidateT]]
-        ],
+        attempts: EvaluationAttemptBatch[CandidateT, Observation[CandidateT]],
     ) -> CSAEngineState[CandidateT]:
         evaluations: list[CSAProposalEvaluation[CandidateT]] = []
-        for success in successes:
+        for success, observation in zip(
+            attempts.successes, self._feedback_records(attempts), strict=True
+        ):
             refinement = success.refinement
             evaluations.append(
                 CSAProposalEvaluation(
-                    observation=success.payload,
+                    observation=observation,
                     evaluation_count=success.evaluation_count,
                     refinement_changed_leaf_paths=(
                         None if refinement is None else refinement.changed_leaf_paths
@@ -752,7 +746,7 @@ class CSAOptimizer(
     def tell_attempts(
         self,
         state: CSAEngineState[CandidateT],
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]],
+        attempts: EvaluationAttemptBatch[CandidateT, Observation[CandidateT]],
     ) -> CSAEngineState[CandidateT]:
         """Advance CSA state from successful and failed evaluation attempts.
 
@@ -760,7 +754,7 @@ class CSAOptimizer(
         ----------
         state : CSAEngineState[CandidateT]
             Current immutable CSA engine state.
-        attempts : EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]]
+        attempts : EvaluationAttemptBatch[CandidateT, Observation[CandidateT]]
             Dense request-aligned attempt batch containing successful outcomes
             and recorded evaluation failures.
 
@@ -773,10 +767,17 @@ class CSAOptimizer(
         Raises
         ------
         ValueError
-            If failed attempts do not align with distinct pending proposal ids.
+            If a success conflicts with its evaluation or pending proposal,
+            or proposal IDs are missing, duplicated or not pending.
+
+        Notes
+        -----
+        Successes must match the original proposal by ID and candidate under
+        this optimizer's space. A failure consumes its pending ID without
+        comparing candidates or contributing an observation to the bank.
         """
         if not attempts.has_failures:
-            return self._tell_successes(state, attempts.successes)
+            return self._tell_successes(state, attempts)
 
         failed_proposal_ids = self._validate_failed_attempt_proposal_ids(
             state,
@@ -784,7 +785,7 @@ class CSAOptimizer(
         )
         next_state = state.consume_failed_pending_proposals(failed_proposal_ids)
         if len(attempts.successes) > 0:
-            return self._tell_successes(next_state, attempts.successes)
+            return self._tell_successes(next_state, attempts)
 
         if next_state.generation_state.ready_to_commit or (
             next_state.pending_proposals.is_empty
@@ -803,7 +804,7 @@ class CSAOptimizer(
     def _validate_failed_attempt_proposal_ids(
         self,
         state: CSAEngineState[CandidateT],
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]],
+        attempts: EvaluationAttemptBatch[CandidateT, Observation[CandidateT]],
     ) -> frozenset[str]:
         failed_proposal_ids: set[str] = set()
         successful_proposal_ids = {
@@ -849,6 +850,7 @@ class CSAOptimizer(
         for evaluation in evaluations:
             self.space.validate(evaluation.observation.candidate)
 
+        candidate_equal = self.space.candidates_equal
         local_displacement_leaf_path_inference: (
             Callable[[CandidateT, CandidateT], tuple[LeafPath, ...]] | None
         ) = None
@@ -914,6 +916,7 @@ class CSAOptimizer(
             return apply_tell(
                 state,
                 evaluations,
+                candidate_equal=candidate_equal,
                 bank_capacity=self.bank_capacity,
                 diversity_metric=self.diversity_metric,
                 cutoff_schedule=self.resolved_profile.cutoff_schedule,
@@ -929,6 +932,7 @@ class CSAOptimizer(
             lambda random_state: apply_tell(
                 state,
                 evaluations,
+                candidate_equal=candidate_equal,
                 bank_capacity=self.bank_capacity,
                 diversity_metric=self.diversity_metric,
                 cutoff_schedule=self.resolved_profile.cutoff_schedule,

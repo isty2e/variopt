@@ -8,6 +8,7 @@ from typing_extensions import override
 
 from ..artifacts import (
     EvaluationAttemptBatch,
+    Proposal,
     ProposalEvaluationSpec,
     materialize_success_records,
 )
@@ -18,10 +19,9 @@ from ..execution import (
     ExecutionModel,
 )
 from ..kernel import ProposalKernelHint
-from ..typevars import ProposalT, RunMethodStateT
+from ..typevars import CandidateT, RunMethodStateT
 from .base import SearchMethod
 
-OutcomeCandidateT = TypeVar("OutcomeCandidateT")
 RunMethodRecordT = TypeVar(
     "RunMethodRecordT",
     bound=RequestAlignedEvaluationRecord,
@@ -94,7 +94,7 @@ class UnsupportedEvaluationFailureError(RuntimeError):
 class RunMethod(
     SearchMethod,
     ABC,
-    Generic[RunMethodStateT, ProposalT, RunMethodRecordT],
+    Generic[RunMethodStateT, CandidateT, RunMethodRecordT],
 ):
     """Run-scoped transition law over explicit search state.
 
@@ -107,6 +107,8 @@ class RunMethod(
     -----
     Run methods own persistent optimizer state across repeated ``ask``/``tell``
     transitions. They do not own request-local execution backends.
+    The second type argument is the candidate type shared by the proposals
+    returned by ``ask`` and the attempts passed to ``tell_attempts``.
     """
 
     @abstractmethod
@@ -133,7 +135,7 @@ class RunMethod(
         self,
         state: RunMethodStateT,
         batch_size: int = 1,
-    ) -> tuple[tuple[ProposalT, ...], RunMethodStateT]:
+    ) -> tuple[tuple[Proposal[CandidateT], ...], RunMethodStateT]:
         """Emit the next proposal batch and advanced run-method state.
 
         Parameters
@@ -145,7 +147,7 @@ class RunMethod(
 
         Returns
         -------
-        tuple[tuple[ProposalT, ...], RunMethodStateT]
+        tuple[tuple[Proposal[CandidateT], ...], RunMethodStateT]
             Proposal batch together with the advanced immutable state.
         """
 
@@ -192,7 +194,7 @@ class RunMethod(
     def tell_attempts(
         self,
         state: RunMethodStateT,
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, RunMethodRecordT],
+        attempts: EvaluationAttemptBatch[CandidateT, RunMethodRecordT],
     ) -> RunMethodStateT:
         """Advance state from a dense evaluation-attempt batch.
 
@@ -200,9 +202,11 @@ class RunMethod(
         ----------
         state : RunMethodStateT
             Current immutable run-method state.
-        attempts : EvaluationAttemptBatch[OutcomeCandidateT, RunMethodRecordT]
+        attempts : EvaluationAttemptBatch[CandidateT, RunMethodRecordT]
             Dense request-aligned batch containing successful materialized
             feedback records and recorded user-code evaluation failures.
+            Successful evaluations must use the candidate domain of the
+            issued proposals.
 
         Returns
         -------
@@ -217,10 +221,9 @@ class RunMethod(
 
         Notes
         -----
-        The default implementation delegates success-only batches to
-        :meth:`tell` using each success payload. It never drops failures before
-        delegation because failed attempts may own pending proposal lifecycle in
-        stateful optimizers.
+        The default implementation projects successes onto the issued proposals
+        before calling :meth:`tell`. It rejects batches containing failures
+        because a failed attempt can still own a pending proposal.
         """
         if attempts.has_failures:
             raise UnsupportedEvaluationFailureError(
@@ -228,7 +231,14 @@ class RunMethod(
                 attempt_count=attempts.attempt_count,
             )
 
-        return self.tell(state, materialize_success_records(attempts.successes))
+        return self.tell(state, self._feedback_records(attempts))
+
+    def _feedback_records(
+        self,
+        attempts: EvaluationAttemptBatch[CandidateT, RunMethodRecordT],
+    ) -> tuple[RunMethodRecordT, ...]:
+        """Project the successful slots after the method has handled any failures."""
+        return materialize_success_records(attempts.successes)
 
     def _supports_unused_kernel_hint_elision(self) -> bool:
         """Return whether a non-consuming kernel may skip hint construction.
@@ -250,7 +260,7 @@ class RunMethod(
     def proposal_kernel_hints(
         self,
         state: RunMethodStateT,
-        proposals: Sequence[ProposalT],
+        proposals: Sequence[Proposal[CandidateT]],
     ) -> tuple[ProposalKernelHint | None, ...] | None:
         """Return optional per-proposal kernel hints for an issued batch.
 
@@ -259,7 +269,7 @@ class RunMethod(
         state : RunMethodStateT
             Post-``ask`` run-method state that owns bookkeeping for
             ``proposals``.
-        proposals : Sequence[ProposalT]
+        proposals : Sequence[Proposal[CandidateT]]
             Issued proposals for which kernel hints are requested.
 
         Returns
@@ -278,7 +288,7 @@ class RunMethod(
     def proposal_evaluation_specs(
         self,
         state: RunMethodStateT,
-        proposals: Sequence[ProposalT],
+        proposals: Sequence[Proposal[CandidateT]],
     ) -> tuple[ProposalEvaluationSpec | None, ...] | None:
         """Return optional per-proposal evaluation specs for an issued batch.
 
@@ -287,7 +297,7 @@ class RunMethod(
         state : RunMethodStateT
             Post-``ask`` run-method state that owns bookkeeping for
             ``proposals``.
-        proposals : Sequence[ProposalT]
+        proposals : Sequence[Proposal[CandidateT]]
             Issued proposals for which evaluation specs are requested.
 
         Returns

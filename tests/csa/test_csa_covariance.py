@@ -1,5 +1,7 @@
 """Tests for CSA-private covariance-aware numeric subspace adaptation."""
 
+from math import sqrt
+from sys import float_info
 from typing import cast
 
 import numpy as np
@@ -435,7 +437,7 @@ class CSAProposalCovarianceTests:
         assert approx_equal(covariances[0][0][0], covariances[1][0][0])
 
     def test_covariance_rejects_outer_product_accumulation_overflow(self) -> None:
-        safe_coordinate = np.sqrt(np.finfo(np.float64).max)
+        safe_coordinate = sqrt(float_info.max)
         displacement = NumericSubspaceDisplacement(
             leaf_paths=((0,),),
             displacement_coordinates=(safe_coordinate,),

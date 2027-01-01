@@ -10,13 +10,13 @@ from typing_extensions import override
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....artifacts import Observation, Proposal
+from ....artifacts.alignment import proposals_match
 from ....execution import (
     EXACT_ASYNC_EXECUTION_MODEL,
     SEQUENTIAL_EXECUTION_MODEL,
     SYNC_BATCH_EXECUTION_MODEL,
     ExecutionModel,
 )
-from ....methods import RunMethod
 from ....randomness import (
     RandomSeed,
     RandomStateSnapshot,
@@ -25,6 +25,7 @@ from ....randomness import (
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import SearchSpace, StructuredSearchSpace
 from ....spaces.types import SpaceCandidateValue
+from ..feedback import PopulationRunMethod
 from .profile import DEProfile, DEResolvedProfile
 from .state import (
     DEObservedEvaluation,
@@ -44,10 +45,8 @@ StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue
 @dataclass(frozen=True, slots=True)
 class DifferentialEvolutionOptimizer(
     FrozenGenericSlotsCompat,
-    RunMethod[
-        DEOptimizerState[StructuredCandidateT],
-        Proposal[StructuredCandidateT],
-        Observation[StructuredCandidateT],
+    PopulationRunMethod[
+        DEOptimizerState[StructuredCandidateT], BoundaryT, StructuredCandidateT
     ],
     Generic[BoundaryT, StructuredCandidateT],
 ):
@@ -402,7 +401,11 @@ class DifferentialEvolutionOptimizer(
             observation_tuple,
             strict=True,
         ):
-            if observation.proposal != pending_evaluation.proposal:
+            if not proposals_match(
+                pending_evaluation.proposal,
+                observation.proposal,
+                candidate_equal=self.space.candidates_equal,
+            ):
                 msg = "observations must align with pending proposal order"
                 raise ValueError(msg)
 

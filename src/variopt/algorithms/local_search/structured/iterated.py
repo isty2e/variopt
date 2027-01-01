@@ -29,6 +29,8 @@ from ....kernel import (
 from ....problem import Problem
 from ....randomness import RandomSeed, RandomStateSnapshot
 from ....spaces import LeafPath
+from ..diagnostics import top_level_failure_from_failed_attempts
+from ..episode import finish_local_search
 from .neighborhood import (
     BoundaryT,
     DiscreteLeafSpace,
@@ -51,7 +53,6 @@ from .runtime.kicks import (
 from .runtime.prepared import (
     PreparedStructuredLocalSearchRuntime,
     prepare_structured_local_search_runtime,
-    structured_episode_attempt_batch,
 )
 from .runtime.search import run_leafwise_local_search_episode
 
@@ -208,17 +209,10 @@ class StructuredIteratedLocalSearchKernel(
         failed_attempts.extend(incumbent_result.failed_attempts)
         incumbent_success = incumbent_result.success
         if incumbent_success is None:
-            return structured_episode_attempt_batch(
-                success=None,
-                failed_attempts=failed_attempts,
-            )
+            return top_level_failure_from_failed_attempts(failed_attempts)
 
-        incumbent_candidate = incumbent_success.candidate
-        incumbent_value = incumbent_success.payload.value
-        incumbent_score = incumbent_success.payload.score
         evaluation_count = incumbent_result.evaluation_count
         completed_steps = incumbent_result.completed_steps
-        accepted_refinement = completed_steps > 0
         kick_count = 0
         terminal_message = "max_kicks reached before iterated local-search termination"
         budget_exhausted = incumbent_result.budget_exhausted
@@ -230,7 +224,7 @@ class StructuredIteratedLocalSearchKernel(
         ):
             kicked_candidate = sample_structured_kick_candidate(
                 runtime=runtime,
-                candidate=incumbent_candidate,
+                candidate=incumbent_success.candidate,
                 leaf_schedule=leaf_schedule,
                 kick_policy=self.kick_policy,
                 random_state=episode_random_state,
@@ -263,13 +257,10 @@ class StructuredIteratedLocalSearchKernel(
             if kicked_success is None:
                 continue
             if accepts_strict_improvement(
-                incumbent_score=incumbent_score,
+                incumbent_score=incumbent_success.payload.score,
                 candidate_score=kicked_success.payload.score,
             ):
-                incumbent_candidate = kicked_success.candidate
-                incumbent_value = kicked_success.payload.value
-                incumbent_score = kicked_success.payload.score
-                accepted_refinement = True
+                incumbent_success = kicked_success
 
         status = KernelStatus.STOPPED
         if budget_exhausted:
@@ -279,29 +270,20 @@ class StructuredIteratedLocalSearchKernel(
                 "max_steps reached before iterated local-search termination"
             )
 
-        refinement = None
-        if accepted_refinement:
-            refinement = runtime.candidate_refinement(
-                source_candidate=proposal.candidate,
-                refined_candidate=incumbent_candidate,
-            )
-
-        success = runtime.scalar_success(
-            proposal=proposal,
-            proposal_evaluation_spec=proposal_evaluation_spec,
-            candidate=incumbent_candidate,
-            value=incumbent_value,
+        return finish_local_search(
+            request=EvaluationRequest(
+                proposal=proposal, proposal_evaluation_spec=proposal_evaluation_spec
+            ),
+            selected=incumbent_success,
+            space=runtime.neighborhood.space,
+            leaf_paths=runtime.neighborhood.leaf_paths,
             evaluation_count=evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
+            diagnostics=KernelDiagnostics(
                 backend="structured.local_search",
                 method="iterated_local_search",
                 status=status,
                 message=terminal_message,
             ),
-            refinement=refinement,
-        )
-        return structured_episode_attempt_batch(
-            success=success,
             failed_attempts=failed_attempts,
         )
 

@@ -10,6 +10,30 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Breaking
 
+- For a custom run method, change `RunMethod[State, Proposal[T], Record]` to
+  `RunMethod[State, T, Record]`. Keep returning `Proposal[T]` from `ask()` and
+  use `EvaluationAttemptBatch[T, Record]` in `tell_attempts()`. The previous
+  annotation let those methods disagree about the candidate type. Both forms
+  use three type arguments, so a compatibility alias cannot distinguish them.
+- Build `RunReport`, `RunResult` and `NondominatedRunSurface` from `successes=`
+  (use `()` for an empty history). To import records, use
+  `RunReport.from_records()`, `RunResult.from_observations()` or
+  `NondominatedRunSurface.from_records()`. Attach refinements to the successes
+  or pass them to the import factory. The constructors no longer take separate
+  refinements, observations, records, winners or frontiers. To break a tie,
+  use `RunResult(successes=history, best_index=i)`. A detached observation
+  cannot identify which of two identical observations incurred a given cost,
+  so there is no automatic conversion. An explicit total cost must be an
+  integer at least as large as the sum of the success and failure costs.
+- `CandidateRefinement` now requires `changed_leaf_paths`. Pass `()` to keep
+  the previous default of no attributed paths, or `None` if the paths are
+  unknown and CSA may infer them. An omitted argument could mean either, so
+  callers must choose explicitly. If an evaluator changes the candidate,
+  include the refinement even when the paths are unknown. A record's request
+  must refer to the source or the evaluated point. Imports now reject a
+  conflicting source before extracting the record's values. For a custom
+  record, pass the issued proposal in the request: `RunReport` now checks
+  that it can deliver all feedback records at construction time.
 - `DifferentialEvolutionOptimizer` now reuses parent validation while building a
   generation. Custom spaces must leave the parents and their validity rules
   unchanged during proposal construction and must not rely on repeated calls
@@ -20,6 +44,21 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
+- CSA, the generational GAs and differential evolution match successful
+  evaluations to the original proposal by ID and search-space equality, even
+  after refinement or a process round trip. When you call CSA's
+  `tell_attempts()` directly, failures still consume pending proposals by ID alone.
+- The first check of a protocol's record now uses the search space's
+  candidate equality. Reusing a custom record no longer lets a changed
+  request or candidate bypass validation when building feedback or results.
+- Built-in local searches keep the selected evaluation's payload and report
+  its refinement relative to the original proposal, even when the evaluator
+  changed the first candidate and the search found no improvement. The cost
+  still covers the whole episode.
+- If SciPy returns a non-finite solution and the original point fails,
+  `ScipyMinimizeKernel` returns the best successful probe and counts all
+  evaluations. Previously it discarded successful probes and reported only
+  the cost of failures, which could abort a request-local episode.
 - Type checkers now accept typed children such as `ArraySpace[int, int]`
   and `CategoricalSpace[str]` in `TupleSpace` and `RecordSpace`.
 - With `stop_at_checkpoint_boundary=True`, `Study.run()` and `Study.optimize()`

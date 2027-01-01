@@ -14,7 +14,6 @@ from ....diversity import DiversityMetric
 from ....execution import (
     ExecutionModel,
 )
-from ....methods import RunMethod
 from ....operators import VariationOperator
 from ....randomness import (
     RandomSeed,
@@ -24,6 +23,7 @@ from ....randomness import (
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import PermutationSpace, SearchSpace
 from ....typevars import CandidateT
+from ..feedback import PopulationRunMethod
 from ..generational_ga.lifecycle import (
     GENERATIONAL_GA_EXECUTION_MODELS,
     GenerationalGAGenerationCommit,
@@ -50,10 +50,8 @@ BoundaryT = TypeVar("BoundaryT")
 @dataclass(frozen=True, slots=True)
 class RestrictedTournamentGeneticAlgorithmOptimizer(
     FrozenGenericSlotsCompat,
-    RunMethod[
-        GenerationalGAOptimizerState[CandidateT],
-        Proposal[CandidateT],
-        Observation[CandidateT],
+    PopulationRunMethod[
+        GenerationalGAOptimizerState[CandidateT], BoundaryT, CandidateT
     ],
     Generic[BoundaryT, CandidateT],
 ):
@@ -319,6 +317,7 @@ class RestrictedTournamentGeneticAlgorithmOptimizer(
             state,
             observations,
             population_size=self.population_size,
+            candidate_equal=self.space.candidates_equal,
             build_next_population=self._build_next_population,
             variant=GenerationalGAVariant.RESTRICTED_TOURNAMENT,
         )

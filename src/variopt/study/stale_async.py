@@ -72,7 +72,7 @@ class StudyStaleAsyncOwner(
         self,
     ) -> RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]:
         """Return the configured run method."""
@@ -151,7 +151,7 @@ class StaleAsyncActiveBatchSession(Generic[CandidateT, StudyPayloadT]):
                 CandidateT,
                 StudyPayloadT,
             ].from_single_request_attempts(completion_group.outcomes)
-            validate_aligned_attempts(
+            attempts = validate_aligned_attempts(
                 group_requests,
                 attempts,
                 candidate_equal=self.candidate_equal,

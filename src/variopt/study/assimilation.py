@@ -338,9 +338,8 @@ def materialize_feedback_attempts(
         Materialized feedback attempts preserving source slot semantics.
     """
     feedback_attempts = materializer.materialize_attempts(source_attempts)
-    validate_materialized_attempts(
+    return validate_materialized_attempts(
         source_attempts,
         feedback_attempts,
         candidate_equal=candidate_equal,
     )
-    return feedback_attempts

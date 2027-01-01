@@ -67,6 +67,40 @@ def scalar_candidate_equality(
         raise TypeError(msg) from error
 
 
+def candidates_match(
+    left_candidate: CandidateT,
+    right_candidate: CandidateT,
+    *,
+    candidate_equal: CandidateEquality[CandidateT] | None,
+) -> bool:
+    """Compare candidates without coercing a custom predicate's result.
+
+    Parameters
+    ----------
+    left_candidate, right_candidate : CandidateT
+        Candidates in the same space.
+    candidate_equal : CandidateEquality[CandidateT] | None
+        Space predicate, or None for scalar Python equality.
+
+    Returns
+    -------
+    bool
+        Whether the candidates denote the same point.
+
+    Raises
+    ------
+    TypeError
+        If the predicate does not return a bool or scalar equality is ambiguous.
+    """
+    if candidate_equal is None:
+        return scalar_candidate_equality(left_candidate, right_candidate)
+    matches = candidate_equal(left_candidate, right_candidate)
+    if type(matches) is not bool:
+        msg = "candidate equality predicate must return bool"
+        raise TypeError(msg)
+    return matches
+
+
 def require_candidate_match(
     *,
     left_candidate: CandidateT,
@@ -95,13 +129,7 @@ def require_candidate_match(
     ValueError
         If the candidates do not match.
     """
-    if candidate_equal is None:
-        candidates_match = scalar_candidate_equality(left_candidate, right_candidate)
-    else:
-        candidates_match = candidate_equal(left_candidate, right_candidate)
-        if type(candidates_match) is not bool:
-            msg = "candidate equality predicate must return bool"
-            raise TypeError(msg)
-
-    if not candidates_match:
+    if not candidates_match(
+        left_candidate, right_candidate, candidate_equal=candidate_equal
+    ):
         raise ValueError(mismatch_message)

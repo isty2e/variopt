@@ -1,7 +1,7 @@
 """Tests for SciPy-backed local-search kernels."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import log10
 from typing import TypeVar
 
@@ -1635,6 +1635,92 @@ class ScipyMinimizeKernelTests:
         assert outcome.kernel_diagnostics is not None
         assert outcome.kernel_diagnostics.status == KernelStatus.STOPPED
         assert outcome.kernel_diagnostics.message == "success with nan"
+
+    @pytest.mark.parametrize("probe_original", [True, False])
+    @pytest.mark.parametrize("request_local", [True, False])
+    def test_non_finite_solution_with_failed_original_keeps_best_probe_and_all_costs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        probe_original: bool,
+        request_local: bool,
+    ) -> None:
+        calls: list[float] = []
+
+        def objective(candidate: float) -> float:
+            calls.append(candidate)
+            if candidate >= 3.0:
+                raise ValueError("outside objective domain")
+            return (candidate - 1.5) ** 2
+
+        def minimize(
+            *,
+            objective_in_coordinate_space: Callable[[Sequence[float]], float],
+            initial_coordinates: tuple[float, ...],
+            method: str,
+            coordinate_bounds: tuple[tuple[float, float], ...],
+            tolerance: float | None,
+            options: dict[str, int],
+        ) -> FakeScipyOptimizeResult:
+            del method, coordinate_bounds, tolerance, options
+            if probe_original:
+                assert objective_in_coordinate_space(initial_coordinates) == float(
+                    "inf"
+                )
+            for x in (2.0, 1.5, 3.0, 2.0, 3.0):
+                _ = objective_in_coordinate_space((x,))
+            return FakeScipyOptimizeResult(
+                x=(3.0,),
+                fun=float("inf"),
+                nfev=5 + int(probe_original),
+                success=False,
+                message="non-finite result",
+            )
+
+        monkeypatch.setattr(scipy_kernel_module, "run_scipy_minimize", minimize)
+        problem = Problem(space=RealSpace(-5.0, 5.0), objective=objective)
+        evaluator = SequentialEvaluator[float | int, float]()
+        query = self.make_query(problem=problem, candidate=4.0)
+        kernel = ScipyMinimizeKernel[float | int, float](
+            max_evaluations=4 if request_local else None,
+        )
+        if request_local:
+            attempts = execute_request_local_episode(
+                problem=problem,
+                episode=RequestLocalEpisode(
+                    request_index=0,
+                    request=EvaluationRequest(proposal=query.proposals[0]),
+                    kernel=kernel,
+                    proposal_kernel_hint=None,
+                    random_state_snapshot=None,
+                    evaluation_limit=4,
+                    execution_resources=evaluator.execution_resources(),
+                ),
+            )
+        else:
+
+            def runner(
+                local_query: ProposalBatchQuery[float | int, float, ObservationPayload],
+            ) -> EvaluationAttemptBatch[float, ObservationPayload]:
+                request = EvaluationRequest(proposal=local_query.proposals[0])
+                batch = evaluator.evaluate_attempts(problem, (request,))
+                return EvaluationAttemptBatch(
+                    attempts=(replace(batch.attempts[0], evaluation_count=3),)
+                )
+
+            attempts = kernel.run(query, runner)
+
+        assert sorted(calls) == [1.5, 2.0, 3.0, 4.0]
+        (success,) = attempts.successes
+        assert success.proposal_id == "p-1"
+        assert success.source_proposal.candidate == 4.0
+        assert success.candidate == 1.5
+        assert success.payload.value == 0.0
+        assert success.evaluation_count == (4 if request_local else 12)
+        assert success.kernel_diagnostics is not None
+        assert success.kernel_diagnostics.failed_attempt_count == 2
+        assert success.kernel_diagnostics.failed_evaluation_count == (
+            2 if request_local else 6
+        )
 
     def test_invalid_scipy_result_does_not_abort_neighboring_proposals(
         self,

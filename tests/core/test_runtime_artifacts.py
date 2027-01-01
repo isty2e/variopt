@@ -3,7 +3,6 @@
 import pickle
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, fields, is_dataclass, replace
-from inspect import signature
 from typing import Protocol, cast
 
 import numpy as np
@@ -723,7 +722,7 @@ class RuntimeArtifactsTests:
         success = EvaluationSuccess(
             request=request,
             payload=payload,
-            candidate_equal=fail_if_candidate_equal_is_called,
+            candidate_equal=space_owned_candidates_equal,
         )
 
         assert success.payload is payload
@@ -767,6 +766,7 @@ class RuntimeArtifactsTests:
         refinement = CandidateRefinement(
             source_candidate=source_candidate,
             refined_candidate=refined_candidate,
+            changed_leaf_paths=(),
         )
 
         success: EvaluationSuccess[
@@ -792,6 +792,7 @@ class RuntimeArtifactsTests:
         refinement = CandidateRefinement(
             source_candidate=source_candidate,
             refined_candidate=refined_candidate,
+            changed_leaf_paths=(),
         )
 
         with pytest.raises(
@@ -824,6 +825,7 @@ class RuntimeArtifactsTests:
                 refinement=CandidateRefinement(
                     source_candidate=source_candidate,
                     refined_candidate=refined_candidate,
+                    changed_leaf_paths=(),
                 ),
                 candidate_equal=space_owned_candidates_equal,
             )
@@ -845,6 +847,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -854,6 +857,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
         )
 
@@ -874,6 +878,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -910,6 +915,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -920,6 +926,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
         )
 
@@ -942,6 +949,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -958,6 +966,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
         )
 
@@ -1000,6 +1009,7 @@ class RuntimeArtifactsTests:
                 refinement=CandidateRefinement(
                     source_candidate=candidate + 1,
                     refined_candidate=candidate + 2,
+                    changed_leaf_paths=(),
                 ),
             )
 
@@ -1009,6 +1019,7 @@ class RuntimeArtifactsTests:
                 refinement=CandidateRefinement(
                     source_candidate=candidate + 1,
                     refined_candidate=candidate + 2,
+                    changed_leaf_paths=(),
                 ),
                 candidate_equal=lambda left_candidate, right_candidate: (
                     left_candidate == right_candidate
@@ -1038,6 +1049,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_request.candidate,
                 refined_candidate=int("1000"),
+                changed_leaf_paths=(),
             ),
             candidate_equal=lambda left_candidate, right_candidate: (
                 left_candidate == right_candidate
@@ -1077,6 +1089,7 @@ class RuntimeArtifactsTests:
         refinement = CandidateRefinement(
             source_candidate=source_request.candidate,
             refined_candidate=request.candidate,
+            changed_leaf_paths=(),
         )
         payload = LabelRecord(
             request=source_request, candidate=request.candidate, label="refined"
@@ -1091,7 +1104,8 @@ class RuntimeArtifactsTests:
         )
         hooks = cast(IntRecordSuccessPickleHooks, success)
         state = hooks.__getstate__()
-        validated_source_refinement = state[9]
+        binding = state[6]
+        assert binding is not None
 
         if changed_field == "request":
             request = make_int_request(candidate=1002, proposal_id="p-1")
@@ -1103,7 +1117,9 @@ class RuntimeArtifactsTests:
                 request=make_int_request(candidate=1002, proposal_id="p-1"),
             )
         else:
-            validated_source_refinement = replace(refinement, source_candidate=1002)
+            binding = replace(
+                binding, refinement=replace(refinement, source_candidate=1002)
+            )
 
         stale_state = (
             request,
@@ -1112,10 +1128,7 @@ class RuntimeArtifactsTests:
             refinement,
             state[4],
             state[5],
-            state[6],
-            state[7],
-            state[8],
-            validated_source_refinement,
+            binding,
         )
         with pytest.raises(TypeError, match="candidate_equal is required"):
             hooks.__setstate__(stale_state)
@@ -1129,7 +1142,9 @@ class RuntimeArtifactsTests:
             request=request,
             payload=LabelRecord(request=request, candidate=1000, label="same"),
             refinement=CandidateRefinement(
-                source_candidate=1001, refined_candidate=request.candidate
+                source_candidate=1001,
+                refined_candidate=request.candidate,
+                changed_leaf_paths=(),
             ),
             candidate_equal=lambda left_candidate, right_candidate: (
                 left_candidate == right_candidate
@@ -1145,9 +1160,6 @@ class RuntimeArtifactsTests:
             state[4],
             state[5],
             state[6],
-            state[7],
-            state[8],
-            state[9],
         )
 
         expected_error = TypeError if isinstance(evaluation_count, bool) else ValueError
@@ -1169,6 +1181,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=SpaceOwnedEqualityCandidate(1),
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1180,7 +1193,7 @@ class RuntimeArtifactsTests:
         restored.refinement.refined_candidate.stable_id = 3
 
         mismatch = (
-            "input request order" if expected_candidate == 1 else "refined_candidate"
+            "refined_candidate" if expected_candidate == 1 else "input request order"
         )
         with pytest.raises(ValueError, match=mismatch):
             validate_aligned_attempts(
@@ -1225,6 +1238,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1270,6 +1284,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=SpaceOwnedEqualityCandidate(1),
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1277,6 +1292,30 @@ class RuntimeArtifactsTests:
         materialized = materialize_success_record(success)
 
         assert materialized is payload
+
+    def test_custom_record_rechecks_a_distinct_candidate_with_live_space_equality(
+        self,
+    ) -> None:
+        request = EvaluationRequest(
+            proposal=Proposal(candidate=SpaceOwnedEqualityCandidate(1))
+        )
+        record = SpaceOwnedRecord(
+            request=request, candidate=SpaceOwnedEqualityCandidate(1), label="copy"
+        )
+        success = EvaluationSuccess(
+            request=request,
+            payload=record,
+            candidate_equal=space_owned_candidates_equal,
+        )
+        assert materialize_success_record(success) is record
+
+        record.candidate.stable_id = 2
+
+        assert not success.can_materialize_record_payload(record)
+        with pytest.raises(ValueError, match="payload candidate"):
+            replace(success, evaluation_count=2)
+        with pytest.raises(ValueError, match="payload candidate"):
+            pickle.dumps(success)
 
     def test_evaluation_success_with_payload_after_pickle_requires_candidate_equal(
         self,
@@ -1295,6 +1334,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1304,6 +1344,13 @@ class RuntimeArtifactsTests:
         )
         refinement = restored.refinement
         assert refinement is not None
+        projected = materialize_attempt_batch_records(
+            EvaluationAttemptBatch(attempts=(restored,))
+        ).successes[0]
+        assert projected.payload.request.candidate is refinement.source_candidate
+        assert projected.payload.candidate is restored.candidate
+        assert projected.refinement is refinement
+
         source_request: EvaluationRequest[SpaceOwnedEqualityCandidate] = (
             EvaluationRequest(
                 proposal=Proposal(
@@ -1343,6 +1390,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1363,6 +1411,7 @@ class RuntimeArtifactsTests:
                 refinement=CandidateRefinement(
                     source_candidate=source_candidate,
                     refined_candidate=SpaceOwnedEqualityCandidate(2),
+                    changed_leaf_paths=(),
                 ),
             )
 
@@ -1371,6 +1420,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=space_owned_candidates_equal,
         )
@@ -1397,6 +1447,7 @@ class RuntimeArtifactsTests:
             refinement=CandidateRefinement(
                 source_candidate=source_candidate,
                 refined_candidate=SpaceOwnedEqualityCandidate(2),
+                changed_leaf_paths=(),
             ),
             candidate_equal=local_candidates_equal,
         )
@@ -2449,7 +2500,7 @@ class RuntimeArtifactsTests:
 
         assert materialized.successes[0].payload is record
 
-    def test_materialize_attempt_batch_records_rejects_mismatched_record_request(
+    def test_success_rejects_mismatched_record_request(
         self,
     ) -> None:
         request = make_int_request(candidate=5, proposal_id="p-shared")
@@ -2459,16 +2510,8 @@ class RuntimeArtifactsTests:
             candidate=request.candidate,
             label="wrong-request",
         )
-        success: EvaluationSuccess[int, LabelRecord] = EvaluationSuccess(
-            request=request,
-            payload=record,
-        )
-        batch: EvaluationAttemptBatch[int, LabelRecord] = EvaluationAttemptBatch(
-            attempts=(success,),
-        )
-
-        with pytest.raises(TypeError, match="cannot be materialized"):
-            _ = materialize_attempt_batch_records(batch)
+        with pytest.raises(ValueError, match="refinement is required"):
+            EvaluationSuccess(request=request, payload=record)
 
     def test_materialize_attempt_batch_records_rejects_refined_request_record(
         self,
@@ -2500,6 +2543,12 @@ class RuntimeArtifactsTests:
 
         with pytest.raises(TypeError, match="cannot be materialized"):
             _ = materialize_attempt_batch_records(batch)
+        with pytest.raises(TypeError, match="cannot be materialized"):
+            RunReport[int, LabelRecord].from_records(
+                (record,), refinements=(refinement,)
+            )
+        with pytest.raises(TypeError, match="cannot be materialized"):
+            RunReport(successes=(success,))
 
     def test_materialize_attempt_batch_records_does_not_compare_record_candidates(
         self,
@@ -3195,7 +3244,6 @@ class RuntimeArtifactsTests:
         failures: list[EvaluationFailure[int]] = [failure]
 
         result = RunResult[int](
-            best_success=success,
             successes=successes,
             evaluation_count=2,
             failures=failures,
@@ -3237,19 +3285,14 @@ class RuntimeArtifactsTests:
             ),
         )
         failure = make_int_failure(make_int_request(candidate=3, proposal_id="p-3"))
-        nondominated_successes: list[EvaluationSuccess[int, ObjectiveVectorPayload]] = [
-            success
-        ]
         successes: list[EvaluationSuccess[int, ObjectiveVectorPayload]] = [success]
         failures: list[EvaluationFailure[int]] = [failure]
 
         surface = NondominatedRunSurface[int](
-            nondominated_successes=nondominated_successes,
             successes=successes,
             evaluation_count=2,
             failures=failures,
         )
-        nondominated_successes.clear()
         successes.append(dominated_success)
         failures.clear()
 
@@ -3538,7 +3581,7 @@ class RuntimeArtifactsTests:
                     "_refinements_cache",
                 ),
             ),
-            (report, ("_records_cache", "_refinements_cache")),
+            (report, ("records", "_refinements_cache")),
             (
                 surface,
                 (
@@ -3582,7 +3625,14 @@ class RuntimeArtifactsTests:
         cached_records = report.records
         cached_surface_records = surface.records
 
-        updated_result = replace(result, observations=(replacement_observation,))
+        updated_result = replace(
+            result,
+            successes=(
+                EvaluationSuccess.from_scalar_observation(
+                    observation=replacement_observation
+                ),
+            ),
+        )
         updated_report = replace(
             report,
             successes=replacement_report.successes,
@@ -3590,7 +3640,6 @@ class RuntimeArtifactsTests:
         )
         updated_surface = replace(
             surface,
-            nondominated_successes=replacement_surface.nondominated_successes,
             successes=replacement_surface.successes,
             evaluation_count=replacement_surface.evaluation_count,
         )
@@ -3661,7 +3710,7 @@ class RuntimeArtifactsTests:
 
         report_state = terminal_surface_pickle_state_with_field(
             report,
-            field_name="_records_cache",
+            field_name="records",
             value=(stale_observation,),
         )
         terminal_surface_pickle_hooks(report).__setstate__(report_state)
@@ -3951,7 +4000,7 @@ class RuntimeArtifactsTests:
             with pytest.raises(ValueError, match="terminal attempt cost"):
                 pickle_hooks.__setstate__(invalid_state)
 
-    def test_run_result_setstate_rejects_foreign_best_success(self) -> None:
+    def test_run_result_setstate_recomputes_best_from_history(self) -> None:
         request_one = make_int_request(4, "p-1")
         request_two = make_int_request(2, "p-2")
         result = RunResult[int].from_successes(
@@ -3965,10 +4014,15 @@ class RuntimeArtifactsTests:
             value=foreign_best_success,
         )
 
-        with pytest.raises(ValueError, match="best_success must come from successes"):
-            pickle_hooks.__setstate__(invalid_state)
+        pickle_hooks.__setstate__(invalid_state)
+        assert result.best_success is result.successes[0]
+        invalid_index = terminal_surface_pickle_state_with_field(
+            result, field_name="best_index", value=1
+        )
+        with pytest.raises(ValueError, match="best_index"):
+            pickle_hooks.__setstate__(invalid_index)
 
-    def test_nondominated_surface_setstate_rejects_inconsistent_frontier(
+    def test_nondominated_surface_setstate_derives_frontier_from_successes(
         self,
     ) -> None:
         frontier_record = ObjectiveVectorRecord.from_objective_values(
@@ -4000,47 +4054,9 @@ class RuntimeArtifactsTests:
             value=(dominated_success,),
         )
 
-        with pytest.raises(ValueError, match="stable nondominated frontier"):
-            pickle_hooks.__setstate__(invalid_state)
-
-    def test_nondominated_surface_setstate_does_not_trust_prevalidated_cache(
-        self,
-    ) -> None:
-        frontier_record = ObjectiveVectorRecord.from_objective_values(
-            proposal=Proposal(candidate=1, proposal_id="p-1"),
-            candidate=1,
-            objective_values=(1.0, 1.0),
-            directions=(
-                OptimizationDirection.MINIMIZE,
-                OptimizationDirection.MINIMIZE,
-            ),
-        )
-        dominated_record = ObjectiveVectorRecord.from_objective_values(
-            proposal=Proposal(candidate=2, proposal_id="p-2"),
-            candidate=2,
-            objective_values=(2.0, 2.0),
-            directions=(
-                OptimizationDirection.MINIMIZE,
-                OptimizationDirection.MINIMIZE,
-            ),
-        )
-        surface = NondominatedRunSurface[int].from_records(
-            (frontier_record, dominated_record)
-        )
-        invalid_frontier = (surface.successes[1],)
-        pickle_hooks = terminal_surface_pickle_hooks(surface)
-        invalid_state = pickle_hooks.__getstate__()
-        field_names = tuple(dataclass_field.name for dataclass_field in fields(surface))
-        invalid_state[field_names.index("nondominated_successes")] = invalid_frontier
-        invalid_state[field_names.index("_validated_frontier_source_successes")] = (
-            surface.successes
-        )
-        invalid_state[field_names.index("_validated_frontier_successes")] = (
-            invalid_frontier
-        )
-
-        with pytest.raises(ValueError, match="stable nondominated frontier"):
-            pickle_hooks.__setstate__(invalid_state)
+        pickle_hooks.__setstate__(invalid_state)
+        assert surface.nondominated_successes == (surface.successes[0],)
+        assert surface.nondominated_records == (frontier_record,)
 
     def test_terminal_surface_setstate_rejects_invalid_success_element(self) -> None:
         proposal = Proposal(candidate=4, proposal_id="p-1")
@@ -4142,6 +4158,128 @@ class RuntimeArtifactsTests:
         with pytest.raises(ValueError, match="objective score vectors"):
             pickle_hooks.__setstate__(invalid_state)
 
+    @pytest.mark.parametrize("request_point", [7, 12000])
+    def test_record_import_accepts_source_or_evaluated_request(
+        self, request_point: int
+    ) -> None:
+        target = int("12000")
+        request_value = int(str(request_point))
+        assert request_value is not target
+        refinement = CandidateRefinement(
+            source_candidate=7, refined_candidate=target, changed_leaf_paths=None
+        )
+        observation = make_int_observation(
+            target, "p", proposal_candidate=request_value
+        )
+        vector = make_int_vector_record(target, "p", proposal_candidate=request_value)
+
+        report = RunReport[int, Observation[int]].from_records(
+            (observation,), refinements=(refinement,)
+        )
+        result = RunResult[int].from_observations(
+            (observation,), refinements=(refinement,)
+        )
+        surface = NondominatedRunSurface[int].from_records(
+            (vector,), refinements=(refinement,)
+        )
+        vector_report = RunReport[int, ObjectiveVectorRecord[int]].from_records(
+            (vector,), refinements=(refinement,)
+        )
+        for success in (
+            report.successes[0],
+            result.successes[0],
+            surface.successes[0],
+            vector_report.successes[0],
+        ):
+            assert success.candidate == target
+            assert success.source_proposal == Proposal(candidate=7, proposal_id="p")
+            assert success.refinement is refinement
+
+        for record in (
+            report.records[0],
+            result.observations[0],
+            surface.records[0],
+            vector_report.records[0],
+        ):
+            assert record.request.candidate == 7
+            assert record.candidate == target
+        for request in (None, make_int_request(target, "p")):
+            restored = EvaluationSuccess.from_scalar_observation(
+                observation=result.observations[0],
+                request=request,
+                refinement=refinement,
+            )
+            assert restored == result.successes[0]
+
+    @pytest.mark.parametrize("request_point, target", [(6, 5), (7, 4)])
+    def test_record_validation_precedes_projection(
+        self, request_point: int, target: int
+    ) -> None:
+        refinement = CandidateRefinement(
+            source_candidate=7, refined_candidate=5, changed_leaf_paths=None
+        )
+        observation = make_int_observation(
+            target, "p", proposal_candidate=request_point
+        )
+        vector = make_int_vector_record(target, "p", proposal_candidate=request_point)
+        message = "refinement source candidate" if target == 5 else "refined_candidate"
+        with pytest.raises(ValueError, match=message):
+            EvaluationSuccess.from_scalar_observation(
+                observation=observation, refinement=refinement
+            )
+        with pytest.raises(ValueError, match=message):
+            RunReport[int, Observation[int]].from_records(
+                (observation,), refinements=(refinement,)
+            )
+        with pytest.raises(ValueError, match=message):
+            RunResult[int].from_observations((observation,), refinements=(refinement,))
+        with pytest.raises(ValueError, match=message):
+            NondominatedRunSurface[int].from_records(
+                (vector,), refinements=(refinement,)
+            )
+
+    def test_scalar_observation_must_match_evaluated_request_and_metadata(self) -> None:
+        observation = make_int_observation(5, "p", proposal_candidate=7)
+        refinement = CandidateRefinement(
+            source_candidate=7, refined_candidate=5, changed_leaf_paths=None
+        )
+        with pytest.raises(ValueError, match="refinement is required"):
+            EvaluationSuccess.from_scalar_observation(observation=observation)
+        for request in (make_int_request(7, "p"), make_int_request(5, "foreign")):
+            with pytest.raises(ValueError, match="success request"):
+                EvaluationSuccess.from_scalar_observation(
+                    observation=observation,
+                    request=request,
+                    refinement=refinement,
+                )
+
+    def test_idless_swapped_results_require_explicit_sources(self) -> None:
+        requests = tuple(
+            EvaluationRequest(proposal=Proposal(candidate=x)) for x in (7, 5)
+        )
+        reversed_successes = tuple(
+            make_int_success(request) for request in reversed(requests)
+        )
+        with pytest.raises(ValueError, match="input request order"):
+            validate_aligned_attempts(
+                requests, EvaluationAttemptBatch(attempts=reversed_successes)
+            )
+        transformed = tuple(
+            replace(
+                success,
+                refinement=CandidateRefinement(
+                    source_candidate=request.candidate,
+                    refined_candidate=success.candidate,
+                    changed_leaf_paths=None,
+                ),
+            )
+            for request, success in zip(requests, reversed_successes, strict=True)
+        )
+        accepted = validate_aligned_attempts(
+            requests, EvaluationAttemptBatch(attempts=transformed)
+        )
+        assert tuple(item.candidate for item in accepted.successes) == (5, 7)
+
     def test_run_report_preserves_record_aligned_refinements(self) -> None:
         proposal_one = Proposal(candidate=4, proposal_id="p-1")
         proposal_two = Proposal(candidate=2, proposal_id="p-2")
@@ -4219,7 +4357,10 @@ class RuntimeArtifactsTests:
 
         projected_record = report.records[0]
         assert projected_record.candidate is evaluated_candidate
-        assert projected_record.request.candidate is evaluated_candidate
+        assert space_owned_candidates_equal(
+            projected_record.request.candidate, evaluated_candidate
+        )
+        assert report.successes[0].request.candidate is evaluated_candidate
         assert projected_record.request.proposal_id == "p-1"
         assert report.refinements == ()
 
@@ -4457,7 +4598,7 @@ class RuntimeArtifactsTests:
         assert report.refinements == (refinement,)
         assert surface.refinements == (refinement,)
 
-    def test_run_result_explicit_best_observation_uses_candidate_equality(
+    def test_run_result_selects_occurrence_after_candidate_revalidation(
         self,
     ) -> None:
         worse_observation: Observation[SpaceOwnedEqualityCandidate] = Observation(
@@ -4484,13 +4625,25 @@ class RuntimeArtifactsTests:
             changed_leaf_paths=((),),
         )
 
-        result = RunResult[SpaceOwnedEqualityCandidate](
-            best_observation=best_observation,
+        result = RunResult[SpaceOwnedEqualityCandidate].from_observations(
             observations=(worse_observation, best_observation),
             refinements=(None, refinement),
             evaluation_count=2,
             candidate_equal=space_owned_candidates_equal,
         )
+
+        for rebuilt in (
+            RunResult(
+                successes=result.successes,
+                candidate_equal=space_owned_candidates_equal,
+            ),
+            RunResult[SpaceOwnedEqualityCandidate].from_successes(
+                result.successes,
+                candidate_equal=space_owned_candidates_equal,
+            ),
+        ):
+            assert rebuilt.best_success is rebuilt.successes[1]
+            assert rebuilt.successes[1].refinement is refinement
 
         assert result.best_success is result.successes[1]
         best_success = result.best_success
@@ -4526,14 +4679,17 @@ class RuntimeArtifactsTests:
             changed_leaf_paths=((),),
         )
 
-        surface = NondominatedRunSurface[SpaceOwnedEqualityCandidate](
+        surface = NondominatedRunSurface[SpaceOwnedEqualityCandidate].from_records(
             records=(dominated_record, frontier_record),
-            nondominated_records=(frontier_record,),
             refinements=(None, refinement),
             evaluation_count=2,
             candidate_equal=space_owned_candidates_equal,
         )
 
+        rebuilt = NondominatedRunSurface(
+            successes=surface.successes, candidate_equal=space_owned_candidates_equal
+        )
+        assert rebuilt.nondominated_successes[0] is rebuilt.successes[1]
         assert surface.nondominated_successes == (surface.successes[1],)
         assert surface.nondominated_successes[0].refinement is refinement
         projected_frontier = surface.nondominated_records[0]
@@ -4599,20 +4755,50 @@ class RuntimeArtifactsTests:
             changed_leaf_paths=(("mismatch",),),
         )
 
-        updated_result = replace(result, refinements=(replacement_refinement,))
-        updated_report = replace(report, refinements=(replacement_refinement,))
-        updated_surface = replace(surface, refinements=(replacement_refinement,))
+        updated_result = replace(
+            result,
+            successes=(
+                replace(result.successes[0], refinement=replacement_refinement),
+            ),
+        )
+        updated_report = replace(
+            report,
+            successes=(
+                replace(report.successes[0], refinement=replacement_refinement),
+            ),
+        )
+        updated_surface = replace(
+            surface,
+            successes=(
+                replace(surface.successes[0], refinement=replacement_refinement),
+            ),
+        )
 
         assert updated_result.refinements == (replacement_refinement,)
         assert updated_report.refinements == (replacement_refinement,)
         assert updated_surface.refinements == (replacement_refinement,)
         with pytest.raises(ValueError, match="success request candidate"):
-            _ = replace(result, refinements=(mismatched_refinement,))
+            _ = replace(
+                result,
+                successes=(
+                    replace(result.successes[0], refinement=mismatched_refinement),
+                ),
+            )
         with pytest.raises(ValueError, match="success request candidate"):
-            _ = replace(report, refinements=(mismatched_refinement,))
+            _ = replace(
+                report,
+                successes=(
+                    replace(report.successes[0], refinement=mismatched_refinement),
+                ),
+            )
         with pytest.raises(ValueError, match="success request candidate"):
-            _ = replace(surface, refinements=(mismatched_refinement,))
-        with pytest.raises(ValueError, match="refinement source candidate"):
+            _ = replace(
+                surface,
+                successes=(
+                    replace(surface.successes[0], refinement=mismatched_refinement),
+                ),
+            )
+        with pytest.raises(ValueError, match="refined_candidate"):
             _ = replace(report, candidate_equal=reject_candidate_equal)
 
     def test_run_result_projection_preserves_refinement_source_proposal(self) -> None:
@@ -4711,26 +4897,62 @@ class RuntimeArtifactsTests:
         assert updated_report.evaluation_count == 2
         assert updated_surface.evaluation_count == 2
         with pytest.raises(TypeError, match="candidate_equal is required"):
-            _ = replace(restored_result, refinements=(replacement_refinement,))
+            _ = replace(
+                restored_result,
+                successes=(
+                    replace(
+                        restored_result.successes[0], refinement=replacement_refinement
+                    ),
+                ),
+            )
         with pytest.raises(TypeError, match="candidate_equal is required"):
-            _ = replace(restored_report, refinements=(replacement_refinement,))
+            _ = replace(
+                restored_report,
+                successes=(
+                    replace(
+                        restored_report.successes[0], refinement=replacement_refinement
+                    ),
+                ),
+            )
         with pytest.raises(TypeError, match="candidate_equal is required"):
-            _ = replace(restored_surface, refinements=(replacement_refinement,))
+            _ = replace(
+                restored_surface,
+                successes=(
+                    replace(
+                        restored_surface.successes[0], refinement=replacement_refinement
+                    ),
+                ),
+            )
 
         revalidated_result = replace(
             restored_result,
-            refinements=(replacement_refinement,),
-            candidate_equal=space_owned_candidates_equal,
+            successes=(
+                replace(
+                    restored_result.successes[0],
+                    refinement=replacement_refinement,
+                    candidate_equal=space_owned_candidates_equal,
+                ),
+            ),
         )
         revalidated_report = replace(
             restored_report,
-            refinements=(replacement_refinement,),
-            candidate_equal=space_owned_candidates_equal,
+            successes=(
+                replace(
+                    restored_report.successes[0],
+                    refinement=replacement_refinement,
+                    candidate_equal=space_owned_candidates_equal,
+                ),
+            ),
         )
         revalidated_surface = replace(
             restored_surface,
-            refinements=(replacement_refinement,),
-            candidate_equal=space_owned_candidates_equal,
+            successes=(
+                replace(
+                    restored_surface.successes[0],
+                    refinement=replacement_refinement,
+                    candidate_equal=space_owned_candidates_equal,
+                ),
+            ),
         )
 
         assert revalidated_result.refinements == (replacement_refinement,)
@@ -4914,14 +5136,6 @@ class RuntimeArtifactsTests:
         ) == (record.objective_scores, dominated_record.objective_scores)
         assert surface.nondominated_records == (record,)
 
-    def test_nondominated_run_surface_rejects_public_prevalidation_cache_injection(
-        self,
-    ) -> None:
-        constructor_parameters = signature(NondominatedRunSurface).parameters
-
-        assert "_validated_frontier_source_records" not in constructor_parameters
-        assert "_validated_frontier_records" not in constructor_parameters
-
     def test_nondominated_run_surface_from_records_initializes_dataclass_fields(
         self,
     ) -> None:
@@ -4983,21 +5197,21 @@ class RuntimeArtifactsTests:
             collect_counting_frontier,
         )
 
-        replaced = replace(surface, records=(replacement_record,))
+        replacement = EvaluationSuccess(
+            request=replacement_record.request,
+            payload=ObjectiveVectorPayload(
+                objective_values=replacement_record.objective_values,
+                objective_scores=replacement_record.objective_scores,
+            ),
+        )
+        replaced = replace(surface, successes=(replacement,))
 
-        assert len(collection_calls) == 2
+        assert len(collection_calls) == 1
         assert tuple(
             success.payload.objective_scores for success in collection_calls[0]
         ) == (replacement_record.objective_scores,)
         assert replaced.records == (replacement_record,)
         assert replaced.nondominated_records == (replacement_record,)
-
-        with pytest.raises(ValueError, match="stable nondominated frontier"):
-            _ = NondominatedRunSurface[int](
-                records=(replacement_record,),
-                nondominated_records=(record,),
-                evaluation_count=1,
-            )
 
     def test_nondominated_run_surface_rejects_unaligned_refinements(self) -> None:
         record = ObjectiveVectorRecord.from_objective_values(
@@ -5096,67 +5310,66 @@ class RuntimeArtifactsTests:
                 evaluation_count=0,
             )
 
-    def test_run_result_rejects_foreign_best_observation(self) -> None:
-        proposal_one = Proposal(candidate=4, proposal_id="p-1")
-        proposal_two = Proposal(candidate=2, proposal_id="p-2")
-        observation_one = Observation(
-            proposal=proposal_one,
-            candidate=4,
-            value=16.0,
-            score=16.0,
-        )
-        foreign_observation = Observation(
-            proposal=proposal_two,
-            candidate=2,
-            value=4.0,
-            score=4.0,
-        )
+    @pytest.mark.parametrize("index", [-1, 1, 2])
+    def test_run_result_rejects_out_of_range_occurrences(self, index: int) -> None:
+        success = make_int_success(make_int_request(4, "p-1"))
+        with pytest.raises(ValueError, match="best_index"):
+            RunResult(successes=(success,), best_index=index)
 
-        with pytest.raises(ValueError):
-            _ = RunResult(
-                best_observation=foreign_observation,
-                observations=(observation_one,),
-                evaluation_count=1,
-            )
+    def test_run_result_rejects_boolean_occurrence(self) -> None:
+        with pytest.raises(TypeError, match="best_index"):
+            RunResult[int](successes=(), best_index=False)
 
-    def test_run_result_rejects_nonminimal_best_observation(self) -> None:
-        proposal_one = Proposal(candidate=4, proposal_id="p-1")
-        proposal_two = Proposal(candidate=2, proposal_id="p-2")
-        observation_one = Observation(
-            proposal=proposal_one,
-            candidate=4,
-            value=16.0,
-            score=16.0,
-        )
-        observation_two = Observation(
-            proposal=proposal_two,
-            candidate=2,
-            value=4.0,
-            score=4.0,
-        )
-
-        with pytest.raises(ValueError):
-            _ = RunResult(
-                best_observation=observation_one,
-                observations=(observation_one, observation_two),
-                evaluation_count=2,
-            )
+    def test_run_result_rejects_nonminimal_occurrence(self) -> None:
+        worse = make_int_success(make_int_request(4, "p-1"))
+        better = make_int_success(make_int_request(2, "p-2"))
+        with pytest.raises(ValueError, match="minimal success score"):
+            RunResult(successes=(worse, better), best_index=0)
 
     def test_run_result_rejects_evaluation_count_below_observation_count(self) -> None:
-        proposal = Proposal(candidate=4, proposal_id="p-1")
-        observation = Observation(
-            proposal=proposal,
-            candidate=4,
-            value=16.0,
-            score=16.0,
-        )
-
-        with pytest.raises(ValueError):
-            _ = RunResult(
-                best_observation=observation,
-                observations=(observation,),
+        with pytest.raises(ValueError, match="terminal attempt cost"):
+            RunResult[int].from_observations(
+                observations=(make_int_observation(4, "p-1"),),
                 evaluation_count=0,
             )
+
+    def test_explicit_tie_selects_an_occurrence_not_an_equal_observation(self) -> None:
+        first = make_int_success(make_int_request(5, "p"))
+        second = replace(first, evaluation_count=3)
+        result = RunResult(successes=(first, second), best_index=1)
+        assert result.observations[0] == result.observations[1]
+        assert result.best_success is second
+        assert result.evaluation_count == 4
+        assert replace(result, best_index=None).best_success is first
+
+        restored = pickle.loads(pickle.dumps(result))
+        assert restored.best_success is restored.successes[1]
+        assert restored.best_success.evaluation_count == 3
+        with pytest.raises(ValueError, match="best_index"):
+            replace(result, successes=(first,))
+
+    def test_frontier_keeps_both_equal_occurrences_after_normalization(self) -> None:
+        request = make_int_request(5, "p")
+        first = EvaluationSuccess(
+            request=request,
+            payload=ObjectiveVectorPayload(
+                objective_values=(25.0, 10.0), objective_scores=(25.0, 10.0)
+            ),
+        )
+        second = replace(first, evaluation_count=3)
+        surface = NondominatedRunSurface[int].from_successes(
+            (first, second),
+            candidate_equal=lambda left_candidate, right_candidate: (
+                left_candidate == right_candidate
+            ),
+        )
+        assert surface.nondominated_records[0] == surface.nondominated_records[1]
+        assert surface.nondominated_successes[0] is surface.successes[0]
+        assert surface.nondominated_successes[1] is surface.successes[1]
+        assert [item.evaluation_count for item in surface.nondominated_successes] == [
+            1,
+            3,
+        ]
 
     def test_run_result_uses_score_not_raw_value_for_maximize(self) -> None:
         proposal_one = Proposal(candidate=4, proposal_id="p-1")
@@ -5183,7 +5396,7 @@ class RuntimeArtifactsTests:
         assert result.best_observation.value == 16.0
         assert result.best_observation.score == -16.0
 
-    def test_run_result_replace_observations_recomputes_best_success(self) -> None:
+    def test_run_result_replace_history_recomputes_best_success(self) -> None:
         original_observation = Observation(
             proposal=Proposal(candidate=4, proposal_id="p-1"),
             candidate=4,
@@ -5198,7 +5411,14 @@ class RuntimeArtifactsTests:
         )
         result = RunResult[int].from_observations((original_observation,))
 
-        replaced = replace(result, observations=(replacement_observation,))
+        replaced = replace(
+            result,
+            successes=(
+                EvaluationSuccess.from_scalar_observation(
+                    observation=replacement_observation
+                ),
+            ),
+        )
 
         assert replaced.observations == (replacement_observation,)
         assert replaced.best_observation == replacement_observation

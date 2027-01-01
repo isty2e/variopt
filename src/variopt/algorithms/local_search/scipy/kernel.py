@@ -9,7 +9,6 @@ from typing_extensions import override
 from variopt.generic_runtime import FrozenGenericSlotsCompat
 
 from ....artifacts import (
-    CandidateRefinement,
     EvaluationAttemptBatch,
     EvaluationRequest,
     EvaluationSuccess,
@@ -33,56 +32,15 @@ from ....spaces import SearchSpace
 from ....spaces.projections import ContinuousStructuredSpaceCodec
 from ....spaces.types import SpaceCandidateValue
 from ..diagnostics import (
-    diagnostics_with_failed_attempts,
     top_level_failure_from_failed_attempts,
 )
+from ..episode import finish_local_search
 from .contracts import ScipyMinimizeMethod
 from .results import ScipyMinimizeResult
 from .runner import run_scipy_minimize
 
 BoundaryT = TypeVar("BoundaryT")
 ContinuousCandidateT = TypeVar("ContinuousCandidateT", bound=SpaceCandidateValue)
-
-
-def _candidate_refinement_from_codec(
-    *,
-    codec: ContinuousStructuredSpaceCodec[BoundaryT, ContinuousCandidateT],
-    source_candidate: ContinuousCandidateT,
-    refined_candidate: ContinuousCandidateT,
-) -> CandidateRefinement[ContinuousCandidateT] | None:
-    """Return candidate-refinement provenance from continuous codec topology.
-
-    Parameters
-    ----------
-    codec : ContinuousStructuredSpaceCodec[BoundaryT, ContinuousCandidateT]
-        Codec that owns the real-valued structured leaf paths.
-    source_candidate : ContinuousCandidateT
-        Candidate before SciPy-backed local optimization.
-    refined_candidate : ContinuousCandidateT
-        Candidate returned by SciPy-backed local optimization.
-
-    Returns
-    -------
-    CandidateRefinement[ContinuousCandidateT] | None
-        Refinement payload with changed leaf paths, or ``None`` when the final
-        optimized candidate preserves every structured leaf value.
-    """
-    codec.space.validate(source_candidate)
-    codec.space.validate(refined_candidate)
-    changed_leaf_paths = tuple(
-        path
-        for path in codec.leaf_paths
-        if codec.space.leaf_value_at_validated_path(source_candidate, path)
-        != codec.space.leaf_value_at_validated_path(refined_candidate, path)
-    )
-    if len(changed_leaf_paths) == 0:
-        return None
-
-    return CandidateRefinement(
-        source_candidate=source_candidate,
-        refined_candidate=refined_candidate,
-        changed_leaf_paths=changed_leaf_paths,
-    )
 
 
 def _as_local_search_context(
@@ -117,6 +75,38 @@ class _ContinuousCodecProvider(Generic[BoundaryT, ContinuousCandidateT]):
             ].from_space(self.space)
             self._codec = codec
         return codec
+
+
+@dataclass(slots=True)
+class _ScipyProbes(Generic[ContinuousCandidateT]):
+    """Cache the first attempt at each coordinate and charge it exactly once."""
+
+    by_coordinates: dict[
+        tuple[float, ...],
+        EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload],
+    ] = field(default_factory=dict, init=False)
+    evaluation_count: int = field(default=0, init=False)
+
+    def record(
+        self,
+        coordinates: tuple[float, ...],
+        attempt: EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload],
+    ) -> None:
+        self.by_coordinates[coordinates] = attempt
+        self.evaluation_count += attempt.evaluation_count
+
+    def best_success(
+        self,
+    ) -> EvaluationSuccess[ContinuousCandidateT, ObservationPayload] | None:
+        return min(
+            (
+                success
+                for attempt in self.by_coordinates.values()
+                for success in attempt.successes
+            ),
+            key=lambda success: success.payload.score,
+            default=None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,37 +202,6 @@ class ScipyMinimizeKernel(
         hint = query.proposal_kernel_hints[proposal_index]
         return _as_local_search_context(hint)
 
-    def _attempt_batch_from_success_and_failures(
-        self,
-        *,
-        success: EvaluationSuccess[ContinuousCandidateT, ObservationPayload] | None,
-        failed_attempts: Sequence[
-            EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload]
-        ],
-        failure_request: EvaluationRequest[ContinuousCandidateT] | None = None,
-    ) -> EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload]:
-        """Return one top-level attempt slot for a SciPy local-search episode."""
-        if success is not None:
-            fallback_diagnostics = None
-            if success.kernel_diagnostics is None and len(failed_attempts) > 0:
-                fallback_diagnostics = KernelDiagnostics(
-                    backend="scipy.optimize.minimize",
-                    method=self.method,
-                )
-            diagnostics = diagnostics_with_failed_attempts(
-                success.kernel_diagnostics,
-                failed_attempts,
-                fallback_diagnostics=fallback_diagnostics,
-            )
-            return EvaluationAttemptBatch(
-                attempts=(success.with_kernel_diagnostics(diagnostics),),
-            )
-
-        return top_level_failure_from_failed_attempts(
-            failed_attempts,
-            failure_request=failure_request,
-        )
-
     def _evaluate_original_proposal(
         self,
         *,
@@ -265,25 +224,17 @@ class ScipyMinimizeKernel(
         if local_success is None:
             return local_attempt
 
-        success = EvaluationSuccess[
-            ContinuousCandidateT,
-            ObservationPayload,
-        ].from_scalar_observation(
-            observation=local_success.scalar_observation(),
-            request=local_success.request,
-            evaluation_count=local_success.evaluation_count,
-            kernel_diagnostics=KernelDiagnostics(
-                backend="scipy.optimize.minimize",
-                method=self.method,
-                status=KernelStatus.STOPPED,
-                message="local search disabled by run-method context",
-            ),
-            refinement=local_success.refinement,
-            candidate_equal=query.problem.space.candidates_equal,
-        )
-        return self._attempt_batch_from_success_and_failures(
-            success=success,
-            failed_attempts=(),
+        return EvaluationAttemptBatch(
+            attempts=(
+                local_success.with_kernel_diagnostics(
+                    KernelDiagnostics(
+                        backend="scipy.optimize.minimize",
+                        method=self.method,
+                        status=KernelStatus.STOPPED,
+                        message="local search disabled by run-method context",
+                    )
+                ),
+            )
         )
 
     def _evaluate_proposal_attempt(
@@ -331,36 +282,6 @@ class ScipyMinimizeKernel(
             return {}
         return {"maxiter": max_iterations}
 
-    def _evaluate_candidate_attempt(
-        self,
-        *,
-        query: ProposalBatchQuery[BoundaryT, ContinuousCandidateT, ObservationPayload],
-        candidate: ContinuousCandidateT,
-        proposal_evaluation_spec: ProposalEvaluationSpec | None,
-        runner: Callable[
-            [ProposalBatchQuery[BoundaryT, ContinuousCandidateT, ObservationPayload]],
-            EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload],
-        ],
-    ) -> EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload]:
-        """Evaluate one candidate through the supplied evaluator runner."""
-        local_attempts = runner(
-            ProposalBatchQuery(
-                problem=query.problem,
-                proposals=(Proposal(candidate=candidate),),
-                execution_resources=query.execution_resources,
-                proposal_evaluation_specs=(
-                    None
-                    if proposal_evaluation_spec is None
-                    else (proposal_evaluation_spec,)
-                ),
-                evaluation_budget=query.evaluation_budget,
-            ),
-        )
-        if local_attempts.attempt_count != 1:
-            msg = "kernel runner must return exactly one attempt for one proposal"
-            raise ValueError(msg)
-        return local_attempts
-
     def _optimize_proposal(
         self,
         *,
@@ -392,157 +313,52 @@ class ScipyMinimizeKernel(
                 runner=runner,
             )
 
-        failed_attempts: list[
-            EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload]
-        ] = []
         codec = codec_provider()
         initial_coordinates = codec.coordinates_from_candidate(proposal.candidate)
-        evaluated_attempts_by_coordinates: dict[
-            tuple[float, ...],
-            EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload],
-        ] = {}
-        evaluated_successes_by_coordinates: dict[
-            tuple[float, ...],
-            EvaluationSuccess[ContinuousCandidateT, ObservationPayload],
-        ] = {}
-
-        def record_attempt_success(
-            attempt: EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload],
-        ) -> EvaluationSuccess[ContinuousCandidateT, ObservationPayload] | None:
-            success = attempt.single_success_or_none()
-            if success is None:
-                failed_attempts.append(attempt)
-            return success
-
-        def successful_evaluation_count() -> int:
-            return sum(
-                success.evaluation_count
-                for success in evaluated_successes_by_coordinates.values()
-            )
-
-        def failed_evaluation_count() -> int:
-            return sum(attempt.evaluation_count for attempt in failed_attempts)
-
-        def total_evaluation_count() -> int:
-            return successful_evaluation_count() + failed_evaluation_count()
-
-        def can_evaluate_local_candidate() -> bool:
-            budget = query.evaluation_budget
-            within_kernel_limit = (
-                self.max_evaluations is None
-                or total_evaluation_count() < self.max_evaluations
-            )
-            return within_kernel_limit and (
-                budget is None or budget.can_consume(1 + reserved_count)
-            )
-
-        def result_request(
-            candidate: ContinuousCandidateT,
-        ) -> EvaluationRequest[ContinuousCandidateT]:
-            return EvaluationRequest(
-                proposal=Proposal(
-                    candidate=candidate,
-                    proposal_id=proposal.proposal_id,
-                ),
-                proposal_evaluation_spec=proposal_evaluation_spec,
-            )
-
         original_request = EvaluationRequest(
             proposal=proposal,
             proposal_evaluation_spec=proposal_evaluation_spec,
         )
+        probes = _ScipyProbes[ContinuousCandidateT]()
 
-        def success_from_success(
-            optimized_success: EvaluationSuccess[
-                ContinuousCandidateT,
-                ObservationPayload,
-            ],
-            *,
-            status: KernelStatus,
-            message: str,
-        ) -> EvaluationSuccess[ContinuousCandidateT, ObservationPayload]:
-            observation = optimized_success.scalar_observation()
-            optimized_candidate = optimized_success.candidate
-            refinement = _candidate_refinement_from_codec(
-                codec=codec,
-                source_candidate=proposal.candidate,
-                refined_candidate=optimized_candidate,
+        def probe(
+            coordinates: tuple[float, ...],
+        ) -> EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload] | None:
+            """Return a cached or new attempt, or None if no budget remains."""
+            cached = probes.by_coordinates.get(coordinates)
+            if cached is not None:
+                return cached
+
+            budget = query.evaluation_budget
+            if (
+                self.max_evaluations is not None
+                and probes.evaluation_count >= self.max_evaluations
+            ) or (budget is not None and not budget.can_consume(1 + reserved_count)):
+                return None
+
+            local_proposal = proposal
+            if coordinates != initial_coordinates:
+                local_proposal = Proposal(
+                    candidate=codec.candidate_from_coordinates(
+                        proposal.candidate, coordinates
+                    )
+                )
+            attempt = self._evaluate_proposal_attempt(
+                query=query,
+                proposal=local_proposal,
+                proposal_evaluation_spec=proposal_evaluation_spec,
+                runner=runner,
             )
-            return EvaluationSuccess[
-                ContinuousCandidateT,
-                ObservationPayload,
-            ].from_scalar_observation(
-                observation=observation,
-                request=result_request(optimized_candidate),
-                evaluation_count=total_evaluation_count(),
-                kernel_diagnostics=KernelDiagnostics(
-                    backend="scipy.optimize.minimize",
-                    method=self.method,
-                    status=status,
-                    message=message,
-                ),
-                refinement=refinement,
-                candidate_equal=query.problem.space.candidates_equal,
-            )
+            probes.record(coordinates, attempt)
+            return attempt
 
-        def batch_from_success_and_failures(
-            optimized_success: EvaluationSuccess[
-                ContinuousCandidateT,
-                ObservationPayload,
-            ],
-            *,
-            status: KernelStatus,
-            message: str,
-        ) -> EvaluationAttemptBatch[ContinuousCandidateT, ObservationPayload]:
-            return self._attempt_batch_from_success_and_failures(
-                success=success_from_success(
-                    optimized_success,
-                    status=status,
-                    message=message,
-                ),
-                failed_attempts=failed_attempts,
-            )
-
-        def objective_in_coordinate_space(
-            coordinates: Sequence[float],
-        ) -> float:
-            coordinate_key = tuple(float(coordinate) for coordinate in coordinates)
-            cached_attempt = evaluated_attempts_by_coordinates.get(coordinate_key)
-            if cached_attempt is not None:
-                cached_success = cached_attempt.single_success_or_none()
-                if cached_success is None:
-                    return float("inf")
-                return cached_success.payload.score
-
-            if not can_evaluate_local_candidate():
+        def objective_in_coordinate_space(coordinates: Sequence[float]) -> float:
+            attempt = probe(tuple(float(coordinate) for coordinate in coordinates))
+            if attempt is None:
                 msg = "evaluation budget exhausted"
                 raise EvaluationBudgetExhausted(msg)
-
-            if coordinate_key == initial_coordinates:
-                local_attempt = self._evaluate_proposal_attempt(
-                    query=query,
-                    proposal=proposal,
-                    proposal_evaluation_spec=proposal_evaluation_spec,
-                    runner=runner,
-                )
-            else:
-                local_candidate = codec.candidate_from_coordinates(
-                    proposal.candidate,
-                    coordinate_key,
-                )
-                local_attempt = self._evaluate_candidate_attempt(
-                    query=query,
-                    candidate=local_candidate,
-                    proposal_evaluation_spec=proposal_evaluation_spec,
-                    runner=runner,
-                )
-            evaluated_attempts_by_coordinates[coordinate_key] = local_attempt
-            local_success = record_attempt_success(local_attempt)
-            if local_success is None:
-                return float("inf")
-
-            evaluated_successes_by_coordinates[coordinate_key] = local_success
-            return local_success.payload.score
+            success = attempt.single_success_or_none()
+            return float("inf") if success is None else success.payload.score
 
         try:
             scipy_result = ScipyMinimizeResult.from_optimize_result(
@@ -556,189 +372,60 @@ class ScipyMinimizeKernel(
                 )
             )
         except EvaluationBudgetExhausted:
-            if len(evaluated_successes_by_coordinates) == 0:
-                if len(failed_attempts) > 0:
-                    return self._attempt_batch_from_success_and_failures(
-                        success=None,
-                        failed_attempts=failed_attempts,
-                        failure_request=original_request,
-                    )
+            if not probes.by_coordinates:
                 raise
-            optimized_success = min(
-                evaluated_successes_by_coordinates.values(),
-                key=lambda success: success.payload.score,
-            )
-            return batch_from_success_and_failures(
-                optimized_success,
+            scipy_result = None
+
+        finite = scipy_result is not None and scipy_result.has_finite_solution
+        final_attempt = None
+        if scipy_result is not None:
+            target = scipy_result.coordinates if finite else initial_coordinates
+            final_attempt = probe(target)
+
+        if not probes.by_coordinates:
+            msg = "evaluation budget exhausted"
+            raise EvaluationBudgetExhausted(msg)
+        selected = (
+            None if final_attempt is None else final_attempt.single_success_or_none()
+        )
+        if scipy_result is None or (finite and final_attempt is None):
+            diagnostics = KernelDiagnostics(
+                backend="scipy.optimize.minimize",
+                method=self.method,
                 status=KernelStatus.STOPPED,
                 message="evaluation budget exhausted before local convergence",
             )
-        if not scipy_result.has_finite_solution:
-            original_attempt = evaluated_attempts_by_coordinates.get(
-                initial_coordinates,
+        elif finite and selected is None:
+            diagnostics = KernelDiagnostics(
+                backend="scipy.optimize.minimize",
+                method=self.method,
+                status=KernelStatus.FAILED,
+                message="optimized candidate evaluation failed",
             )
-            original_success = (
-                None
-                if original_attempt is None
-                else original_attempt.single_success_or_none()
-            )
-            if original_success is None and original_attempt is None:
-                if not can_evaluate_local_candidate():
-                    if len(evaluated_successes_by_coordinates) == 0:
-                        return self._attempt_batch_from_success_and_failures(
-                            success=None,
-                            failed_attempts=failed_attempts,
-                            failure_request=original_request,
-                        )
-                    original_success = min(
-                        evaluated_successes_by_coordinates.values(),
-                        key=lambda success: success.payload.score,
-                    )
-                else:
-                    original_attempt = self._evaluate_proposal_attempt(
-                        query=query,
-                        proposal=proposal,
-                        proposal_evaluation_spec=proposal_evaluation_spec,
-                        runner=runner,
-                    )
-                    evaluated_attempts_by_coordinates[initial_coordinates] = (
-                        original_attempt
-                    )
-                    original_success = record_attempt_success(original_attempt)
-                    if original_success is not None:
-                        evaluated_successes_by_coordinates[initial_coordinates] = (
-                            original_success
-                        )
+        else:
+            diagnostics = scipy_result.diagnostics(method=self.method)
 
-            if original_success is None:
-                return self._attempt_batch_from_success_and_failures(
-                    success=None,
-                    failed_attempts=failed_attempts,
-                    failure_request=original_request,
-                )
-            fallback_observation = original_success.scalar_observation()
-            fallback_candidate = original_success.candidate
-            refinement = None
-            if not query.problem.space.candidates_equal(
-                proposal.candidate,
-                fallback_candidate,
-            ):
-                refinement = _candidate_refinement_from_codec(
-                    codec=codec,
-                    source_candidate=proposal.candidate,
-                    refined_candidate=fallback_candidate,
-                )
-            success = EvaluationSuccess[
-                ContinuousCandidateT,
-                ObservationPayload,
-            ].from_scalar_observation(
-                observation=fallback_observation,
-                request=result_request(fallback_candidate),
-                evaluation_count=total_evaluation_count(),
-                kernel_diagnostics=scipy_result.diagnostics(method=self.method),
-                refinement=refinement,
-                candidate_equal=query.problem.space.candidates_equal,
-            )
-            return self._attempt_batch_from_success_and_failures(
-                success=success,
-                failed_attempts=failed_attempts,
-            )
-
-        optimized_coordinates = scipy_result.coordinates
-        cached_optimized_attempt = evaluated_attempts_by_coordinates.get(
-            optimized_coordinates,
+        # The final point (or the original point after a non-finite result)
+        # can fail even when another probe succeeded.
+        if selected is None:
+            selected = probes.best_success()
+        failures = tuple(
+            attempt
+            for attempt in probes.by_coordinates.values()
+            if attempt.has_failures
         )
-        cached_optimized_success = (
-            None
-            if cached_optimized_attempt is None
-            else cached_optimized_attempt.single_success_or_none()
-        )
-        if cached_optimized_success is None:
-            if cached_optimized_attempt is not None:
-                if len(evaluated_successes_by_coordinates) == 0:
-                    return self._attempt_batch_from_success_and_failures(
-                        success=None,
-                        failed_attempts=failed_attempts,
-                        failure_request=original_request,
-                    )
-                best_seen_success = min(
-                    evaluated_successes_by_coordinates.values(),
-                    key=lambda success: success.payload.score,
-                )
-                return batch_from_success_and_failures(
-                    best_seen_success,
-                    status=KernelStatus.FAILED,
-                    message="optimized candidate evaluation failed",
-                )
-
-            if not can_evaluate_local_candidate():
-                if len(evaluated_successes_by_coordinates) == 0:
-                    return self._attempt_batch_from_success_and_failures(
-                        success=None,
-                        failed_attempts=failed_attempts,
-                        failure_request=original_request,
-                    )
-                best_seen_success = min(
-                    evaluated_successes_by_coordinates.values(),
-                    key=lambda success: success.payload.score,
-                )
-                return batch_from_success_and_failures(
-                    best_seen_success,
-                    status=KernelStatus.STOPPED,
-                    message="evaluation budget exhausted before local convergence",
-                )
-
-            optimized_candidate = codec.candidate_from_coordinates(
-                proposal.candidate,
-                optimized_coordinates,
+        if selected is None:
+            return top_level_failure_from_failed_attempts(
+                failures, failure_request=original_request
             )
-            optimized_attempt = self._evaluate_candidate_attempt(
-                query=query,
-                candidate=optimized_candidate,
-                proposal_evaluation_spec=proposal_evaluation_spec,
-                runner=runner,
-            )
-            evaluated_attempts_by_coordinates[optimized_coordinates] = optimized_attempt
-            cached_optimized_success = record_attempt_success(optimized_attempt)
-            if cached_optimized_success is None:
-                if len(evaluated_successes_by_coordinates) == 0:
-                    return self._attempt_batch_from_success_and_failures(
-                        success=None,
-                        failed_attempts=failed_attempts,
-                        failure_request=original_request,
-                    )
-                best_seen_success = min(
-                    evaluated_successes_by_coordinates.values(),
-                    key=lambda success: success.payload.score,
-                )
-                return batch_from_success_and_failures(
-                    best_seen_success,
-                    status=KernelStatus.FAILED,
-                    message="optimized candidate evaluation failed",
-                )
-            evaluated_successes_by_coordinates[optimized_coordinates] = (
-                cached_optimized_success
-            )
-        optimized_candidate = cached_optimized_success.candidate
-        refinement = _candidate_refinement_from_codec(
-            codec=codec,
-            source_candidate=proposal.candidate,
-            refined_candidate=optimized_candidate,
-        )
-        success = EvaluationSuccess[
-            ContinuousCandidateT,
-            ObservationPayload,
-        ].from_scalar_observation(
-            observation=cached_optimized_success.scalar_observation(),
-            request=result_request(optimized_candidate),
-            evaluation_count=total_evaluation_count(),
-            kernel_diagnostics=scipy_result.diagnostics(method=self.method),
-            refinement=refinement,
-            candidate_equal=query.problem.space.candidates_equal,
-        )
-        return self._attempt_batch_from_success_and_failures(
-            success=success,
-            failed_attempts=failed_attempts,
+        return finish_local_search(
+            request=original_request,
+            selected=selected,
+            space=codec.space,
+            leaf_paths=codec.leaf_paths,
+            evaluation_count=probes.evaluation_count,
+            diagnostics=diagnostics,
+            failed_attempts=failures,
         )
 
     @override
