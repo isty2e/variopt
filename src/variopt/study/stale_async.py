@@ -72,7 +72,7 @@ class StudyStaleAsyncOwner(
         self,
     ) -> RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]:
         """Return the configured run method."""

@@ -37,7 +37,7 @@ from variopt.algorithms.population.csa.generation.proposal import CSAProposalPol
 from variopt.artifacts import EvaluationSuccess
 
 
-class EqualityHostileCandidate:
+class EqualityHostileCandidate(int):
     """Candidate that fails the test if candidate equality is used accidentally."""
 
     def __eq__(self, other: object) -> bool:
@@ -68,15 +68,6 @@ def _failure(request: EvaluationRequest[int]) -> EvaluationFailure[int]:
     return EvaluationFailure[int].from_exception(
         request=request,
         exception=ValueError(f"candidate failed: {request.candidate}"),
-    )
-
-
-def _hostile_failure(
-    request: EvaluationRequest[EqualityHostileCandidate],
-) -> EvaluationFailure[EqualityHostileCandidate]:
-    return EvaluationFailure[EqualityHostileCandidate].from_exception(
-        request=request,
-        exception=ValueError("candidate failed"),
     )
 
 
@@ -538,17 +529,15 @@ class CSALifecycleTests(CSAOptimizerTestCase):
             random_state=0,
         )
         proposals = optimizer.ask(batch_size=1)
-        failure_request: EvaluationRequest[EqualityHostileCandidate] = (
-            EvaluationRequest(
-                proposal=Proposal(
-                    candidate=EqualityHostileCandidate(),
-                    proposal_id=proposals[0].proposal_id,
-                ),
-            )
+        failure_request = _request(
+            Proposal(
+                candidate=EqualityHostileCandidate(99),
+                proposal_id=proposals[0].proposal_id,
+            ),
         )
-        attempts: EvaluationAttemptBatch[EqualityHostileCandidate, Observation[int]] = (
+        attempts: EvaluationAttemptBatch[int, Observation[int]] = (
             EvaluationAttemptBatch(
-                attempts=(_hostile_failure(failure_request),),
+                attempts=(_failure(failure_request),),
             )
         )
 

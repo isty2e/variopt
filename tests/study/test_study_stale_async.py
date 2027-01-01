@@ -207,7 +207,7 @@ class CancellationRecordingSessionAsyncEvaluator(SessionRecordingAsyncEvaluator)
 
 @final
 class AskRecordingStaleAsyncOptimizer(
-    RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]],
+    RunMethod[RollingStaleAsyncOptimizerState, int, Observation[int]],
 ):
     """Stale-async optimizer that records whether ask was called."""
 
@@ -289,7 +289,7 @@ class AttemptOnlyEvaluator:
 
 @final
 class PendingAskUnsafeRollingStaleAsyncOptimizer(
-    RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]],
+    RunMethod[RollingStaleAsyncOptimizerState, int, Observation[int]],
 ):
     """Rolling optimizer whose post-ask state is not checkpoint-safe."""
 
@@ -401,7 +401,7 @@ class CheckpointingBatchQueueOptimizer(FailureRecordingBatchQueueOptimizer):
 
 @final
 class TellFailingStaleAsyncOptimizer(
-    RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]],
+    RunMethod[RollingStaleAsyncOptimizerState, int, Observation[int]],
 ):
     """Stale-async optimizer that fails when assimilating completed records."""
 

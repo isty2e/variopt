@@ -98,7 +98,6 @@ from .selection.state import SeedSelectionState
 from .trace.events.state import CSAEventTraceState
 
 BoundaryT = TypeVar("BoundaryT")
-OutcomeCandidateT = TypeVar("OutcomeCandidateT")
 StructuredBoundaryT = TypeVar("StructuredBoundaryT")
 StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue)
 
@@ -108,7 +107,7 @@ class CSAOptimizer(
     FrozenGenericSlotsCompat,
     RunMethod[
         CSAEngineState[CandidateT],
-        Proposal[CandidateT],
+        CandidateT,
         Observation[CandidateT],
     ],
     Generic[BoundaryT, CandidateT],
@@ -727,9 +726,7 @@ class CSAOptimizer(
     def _tell_successes(
         self,
         state: CSAEngineState[CandidateT],
-        successes: Sequence[
-            EvaluationSuccess[OutcomeCandidateT, Observation[CandidateT]]
-        ],
+        successes: Sequence[EvaluationSuccess[CandidateT, Observation[CandidateT]]],
     ) -> CSAEngineState[CandidateT]:
         evaluations: list[CSAProposalEvaluation[CandidateT]] = []
         for success, observation in zip(
@@ -755,7 +752,7 @@ class CSAOptimizer(
     def tell_attempts(
         self,
         state: CSAEngineState[CandidateT],
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]],
+        attempts: EvaluationAttemptBatch[CandidateT, Observation[CandidateT]],
     ) -> CSAEngineState[CandidateT]:
         """Advance CSA state from successful and failed evaluation attempts.
 
@@ -763,7 +760,7 @@ class CSAOptimizer(
         ----------
         state : CSAEngineState[CandidateT]
             Current immutable CSA engine state.
-        attempts : EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]]
+        attempts : EvaluationAttemptBatch[CandidateT, Observation[CandidateT]]
             Dense request-aligned attempt batch containing successful outcomes
             and recorded evaluation failures.
 
@@ -806,7 +803,7 @@ class CSAOptimizer(
     def _validate_failed_attempt_proposal_ids(
         self,
         state: CSAEngineState[CandidateT],
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[CandidateT]],
+        attempts: EvaluationAttemptBatch[CandidateT, Observation[CandidateT]],
     ) -> frozenset[str]:
         failed_proposal_ids: set[str] = set()
         successful_proposal_ids = {

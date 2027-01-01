@@ -230,7 +230,7 @@ class FloatOneShotOptimizerState:
 class FloatOneShotOptimizer(
     RunMethod[
         FloatOneShotOptimizerState,
-        Proposal[float],
+        float,
         Observation[float],
     ],
 ):

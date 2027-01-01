@@ -44,7 +44,7 @@ class SpeciesConservingGeneticAlgorithmOptimizer(
     FrozenGenericSlotsCompat,
     RunMethod[
         GenerationalGAOptimizerState[CandidateT],
-        Proposal[CandidateT],
+        CandidateT,
         Observation[CandidateT],
     ],
     Generic[BoundaryT, CandidateT],

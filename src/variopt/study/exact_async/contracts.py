@@ -7,7 +7,6 @@ from typing_extensions import TypeVar
 from ...artifacts import (
     EvaluationAttemptBatch,
     EvaluationAttemptMaterializer,
-    Proposal,
 )
 from ...artifacts.records import RequestAlignedEvaluationRecord
 from ...kernel import Kernel, ProposalBatchQuery
@@ -21,7 +20,6 @@ from ..common import (
     StudyRecordT,
 )
 
-AssimilationCandidateT = TypeVar("AssimilationCandidateT")
 AssimilatorRecordT_contra = TypeVar(
     "AssimilatorRecordT_contra",
     bound=RequestAlignedEvaluationRecord[object],
@@ -40,7 +38,7 @@ BoundaryT = TypeVar("BoundaryT")
 
 
 class AttemptBatchAssimilator(
-    Protocol[RunMethodStateT, AssimilatorRecordT_contra],
+    Protocol[CandidateT, RunMethodStateT, AssimilatorRecordT_contra],
 ):
     """Capability that advances run-method state from materialized attempts."""
 
@@ -48,7 +46,7 @@ class AttemptBatchAssimilator(
         self,
         state: RunMethodStateT,
         attempts: EvaluationAttemptBatch[
-            AssimilationCandidateT,
+            CandidateT,
             AssimilatorRecordT_contra,
         ],
     ) -> RunMethodStateT:
@@ -75,7 +73,7 @@ class StudyRunMethodOwner(
     @property
     def run_method(
         self,
-    ) -> AttemptBatchAssimilator[RunMethodStateT, OwnerRunMethodRecordT]:
+    ) -> AttemptBatchAssimilator[CandidateT, RunMethodStateT, OwnerRunMethodRecordT]:
         """Return the run method used to assimilate completed records."""
         ...
 
@@ -120,7 +118,7 @@ class StudyExactAsyncOwner(
         self,
     ) -> RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]:
         """Return the configured run method."""

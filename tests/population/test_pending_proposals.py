@@ -9,7 +9,7 @@ import pytest
 from typing_extensions import override
 
 from tests.problem_artifact_support import Point, ZoneSpace
-from variopt import EvaluationRequest, Observation, Problem, Proposal, Study
+from variopt import EvaluationRequest, Observation, Problem, Study
 from variopt.algorithms.population.csa import (
     CSAOptimizer,
     CSAPerturbationSchedule,
@@ -76,7 +76,7 @@ StateT = TypeVar("StateT")
     ],
 )
 def test_population_feedback_uses_space_identity(
-    optimizer: RunMethod[StateT, Proposal[Point], Observation[Point]],
+    optimizer: RunMethod[StateT, Point, Observation[Point]],
 ) -> None:
     problem = Problem(space=ZoneSpace(), objective=zone)
     proposals, state = optimizer.ask(optimizer.create_initial_state(), batch_size=1)

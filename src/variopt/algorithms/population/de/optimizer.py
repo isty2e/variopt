@@ -47,7 +47,7 @@ class DifferentialEvolutionOptimizer(
     FrozenGenericSlotsCompat,
     RunMethod[
         DEOptimizerState[StructuredCandidateT],
-        Proposal[StructuredCandidateT],
+        StructuredCandidateT,
         Observation[StructuredCandidateT],
     ],
     Generic[BoundaryT, StructuredCandidateT],

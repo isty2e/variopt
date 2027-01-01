@@ -905,7 +905,8 @@ class EvaluationSuccess(FrozenGenericSlotsCompat, Generic[CandidateT, PayloadT_c
     ) -> None:
         """Recheck accounting and reuse evidence only for the same owners."""
         request, payload, cost, refinement, diagnostics, required, alignment = state
-        self.__init__(
+        type(self).__init__(
+            self,
             request=request,
             payload=payload,
             evaluation_count=cost,
@@ -1038,14 +1039,6 @@ def materialize_success_records(
 def materialize_success_records(
     successes: Sequence[EvaluationSuccess[CandidateT, ObjectiveVectorPayload]],
 ) -> tuple[ObjectiveVectorRecord[CandidateT], ...]: ...
-
-
-@overload
-def materialize_success_records(
-    successes: Sequence[
-        EvaluationSuccess[CandidateT, RequestAlignedEvaluationRecord[CandidateT]]
-    ],
-) -> tuple[RequestAlignedEvaluationRecord[CandidateT], ...]: ...
 
 
 @overload

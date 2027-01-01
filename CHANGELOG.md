@@ -10,6 +10,11 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Breaking
 
+- For a custom run method, change `RunMethod[State, Proposal[T], Record]` to
+  `RunMethod[State, T, Record]`. Keep returning `Proposal[T]` from `ask()` and
+  use `EvaluationAttemptBatch[T, Record]` in `tell_attempts()`. The previous
+  annotation let those methods disagree about the candidate type. Both forms
+  use three type arguments, so a compatibility alias cannot distinguish them.
 - Build `RunReport`, `RunResult` and `NondominatedRunSurface` from `successes=`
   (use `()` for an empty history). To import records, use
   `RunReport.from_records()`, `RunResult.from_observations()` or

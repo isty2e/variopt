@@ -3503,9 +3503,7 @@ class AsyncJoblibEvaluatorTests:
             remaining_batches: tuple[tuple[Proposal[int], ...], ...]
             tell_history: tuple[tuple[Observation[int], ...], ...] = ()
 
-        class _Optimizer(
-            RunMethod[_State, Proposal[int], RequestAlignedEvaluationRecord]
-        ):
+        class _Optimizer(RunMethod[_State, int, RequestAlignedEvaluationRecord]):
             @override
             def create_initial_state(self) -> _State:
                 return _State(
@@ -3591,9 +3589,7 @@ class AsyncJoblibEvaluatorTests:
             tell_history: tuple[tuple[Observation[int], ...], ...] = ()
             failure_history: tuple[tuple[str | None, ...], ...] = ()
 
-        class _Optimizer(
-            RunMethod[_State, Proposal[int], RequestAlignedEvaluationRecord]
-        ):
+        class _Optimizer(RunMethod[_State, int, RequestAlignedEvaluationRecord]):
             @override
             def create_initial_state(self) -> _State:
                 return _State(

@@ -44,7 +44,7 @@ CandidateT = TypeVar("CandidateT")
 BoundaryT = TypeVar("BoundaryT")
 
 
-class SingleProposal(RunMethod[bool, Proposal[CandidateT], Observation[CandidateT]]):
+class SingleProposal(RunMethod[bool, CandidateT, Observation[CandidateT]]):
     def __init__(self, point: CandidateT, enabled: bool = True) -> None:
         self.point = point
         self.enabled = enabled

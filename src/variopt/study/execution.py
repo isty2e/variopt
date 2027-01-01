@@ -17,7 +17,6 @@ from ..artifacts import (
     EvaluationSuccess,
     Observation,
     ObservationPayload,
-    Proposal,
     RunReport,
     RunResult,
     Trace,
@@ -134,7 +133,7 @@ class StudyExecutionOwner(
         self,
     ) -> RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]:
         """Return the configured run method."""
@@ -178,7 +177,7 @@ class DirectScalarSequentialStudyOwner(
     @property
     def run_method(
         self,
-    ) -> RunMethod[RunMethodStateT, Proposal[CandidateT], Observation[CandidateT]]:
+    ) -> RunMethod[RunMethodStateT, CandidateT, Observation[CandidateT]]:
         """Return the configured run method."""
         ...
 

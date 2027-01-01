@@ -20,7 +20,6 @@ from ..artifacts import (
     ObjectiveVectorRecord,
     Observation,
     ObservationPayload,
-    Proposal,
     RunReport,
     RunResult,
 )
@@ -81,7 +80,7 @@ class Study(
     ----------
     problem : Problem[BoundaryT, CandidateT, StudyPayloadT]
         Problem that defines the search space and evaluation semantics.
-    run_method : RunMethod[RunMethodStateT, Proposal[CandidateT], StudyRecordT]
+    run_method : RunMethod[RunMethodStateT, CandidateT, StudyRecordT]
         Stateful optimizer that owns cross-step search memory.
     evaluator : StudyEvaluator[BoundaryT, CandidateT, StudyPayloadT]
         Execution backend that exposes native attempt-batch execution resources.
@@ -101,7 +100,7 @@ class Study(
     problem: Problem[BoundaryT, CandidateT, StudyPayloadT]
     run_method: RunMethod[
         RunMethodStateT,
-        Proposal[CandidateT],
+        CandidateT,
         StudyRecordT,
     ]
     evaluator: StudyEvaluator[BoundaryT, CandidateT, StudyPayloadT]
@@ -132,7 +131,7 @@ class Study(
         ],
         run_method: RunMethod[
             ConstructorRunMethodStateT,
-            Proposal[ConstructorCandidateT],
+            ConstructorCandidateT,
             Observation[ConstructorCandidateT],
         ],
         evaluator: StudyEvaluator[
@@ -169,7 +168,7 @@ class Study(
         ],
         run_method: RunMethod[
             ConstructorRunMethodStateT,
-            Proposal[ConstructorCandidateT],
+            ConstructorCandidateT,
             ObjectiveVectorRecord[ConstructorCandidateT],
         ],
         evaluator: StudyEvaluator[
@@ -204,7 +203,7 @@ class Study(
         ],
         run_method: RunMethod[
             ConstructorRunMethodStateT,
-            Proposal[ConstructorCandidateT],
+            ConstructorCandidateT,
             ConstructorRecordT,
         ],
         evaluator: StudyEvaluator[
@@ -239,7 +238,7 @@ class Study(
         ],
         run_method: RunMethod[
             ConstructorRunMethodStateT,
-            Proposal[ConstructorCandidateT],
+            ConstructorCandidateT,
             ConstructorRecordT,
         ],
         evaluator: StudyEvaluator[
@@ -297,17 +296,17 @@ class Study(
         run_method: (
             RunMethod[
                 ConstructorRunMethodStateT,
-                Proposal[ConstructorCandidateT],
+                ConstructorCandidateT,
                 Observation[ConstructorCandidateT],
             ]
             | RunMethod[
                 ConstructorRunMethodStateT,
-                Proposal[ConstructorCandidateT],
+                ConstructorCandidateT,
                 ObjectiveVectorRecord[ConstructorCandidateT],
             ]
             | RunMethod[
                 ConstructorRunMethodStateT,
-                Proposal[ConstructorCandidateT],
+                ConstructorCandidateT,
                 ConstructorRecordT,
             ]
         ),
@@ -381,7 +380,7 @@ class Study(
         ----------
         problem : Problem[BoundaryT, CandidateT, StudyPayloadT]
             Problem that defines candidate validity and evaluation semantics.
-        run_method : RunMethod[RunMethodStateT, Proposal[CandidateT], StudyRecordT]
+        run_method : RunMethod[RunMethodStateT, CandidateT, StudyRecordT]
             Stateful optimizer that emits proposals and assimilates records.
         evaluator : StudyEvaluator[BoundaryT, CandidateT, StudyPayloadT]
             Execution backend that evaluates requests through native attempt

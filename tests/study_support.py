@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import TypeGuard, TypeVar, final
+from typing import TypeGuard, final
 
 import numpy as np
 from typing_extensions import override
@@ -62,8 +62,6 @@ from variopt.kernel import (
     ProposalLocalSearchContext,
 )
 from variopt.spaces import LeafPath
-
-OutcomeCandidateT = TypeVar("OutcomeCandidateT")
 
 
 class SpaceOwnedEqualityCandidate:
@@ -138,7 +136,7 @@ class SpaceOwnedEqualityOptimizerState:
 class SpaceOwnedEqualityOptimizer(
     RunMethod[
         SpaceOwnedEqualityOptimizerState,
-        Proposal[SpaceOwnedEqualityCandidate],
+        SpaceOwnedEqualityCandidate,
         Observation[SpaceOwnedEqualityCandidate],
     ],
 ):
@@ -963,9 +961,7 @@ class BatchQueueOptimizerState:
     ask_history: tuple[int, ...] = ()
 
 
-class BatchQueueOptimizer(
-    RunMethod[BatchQueueOptimizerState, Proposal[int], Observation[int]]
-):
+class BatchQueueOptimizer(RunMethod[BatchQueueOptimizerState, int, Observation[int]]):
     """Toy optimizer that emits precomputed proposal batches."""
 
     _initial_batches: tuple[tuple[Proposal[int], ...], ...]
@@ -1030,7 +1026,7 @@ class FailureRecordingBatchQueueOptimizerState:
 class FailureRecordingBatchQueueOptimizer(
     RunMethod[
         FailureRecordingBatchQueueOptimizerState,
-        Proposal[int],
+        int,
         Observation[int],
     ]
 ):
@@ -1096,7 +1092,7 @@ class FailureRecordingBatchQueueOptimizer(
     def tell_attempts(
         self,
         state: FailureRecordingBatchQueueOptimizerState,
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[int]],
+        attempts: EvaluationAttemptBatch[int, Observation[int]],
     ) -> FailureRecordingBatchQueueOptimizerState:
         return FailureRecordingBatchQueueOptimizerState(
             remaining_batches=state.remaining_batches,
@@ -1146,7 +1142,7 @@ class OutcomeAwareBatchQueueOptimizer(BatchQueueOptimizer):
     def tell_attempts(
         self,
         state: BatchQueueOptimizerState,
-        attempts: EvaluationAttemptBatch[OutcomeCandidateT, Observation[int]],
+        attempts: EvaluationAttemptBatch[int, Observation[int]],
     ) -> BatchQueueOptimizerState:
         if attempts.has_failures:
             return super().tell_attempts(state, attempts)
@@ -1174,7 +1170,7 @@ class RollingStaleAsyncOptimizerState:
 
 @final
 class RollingStaleAsyncOptimizer(
-    RunMethod[RollingStaleAsyncOptimizerState, Proposal[int], Observation[int]]
+    RunMethod[RollingStaleAsyncOptimizerState, int, Observation[int]]
 ):
     """Run method that exposes stale async rolling refill behavior."""
 
@@ -1251,7 +1247,7 @@ class LabelBatchQueueOptimizerState:
 
 @final
 class LabelBatchQueueOptimizer(
-    RunMethod[LabelBatchQueueOptimizerState, Proposal[int], LabelRecord]
+    RunMethod[LabelBatchQueueOptimizerState, int, LabelRecord]
 ):
     """Toy optimizer that records non-scalar evaluation records."""
 

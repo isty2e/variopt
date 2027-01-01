@@ -3,7 +3,7 @@
 import pickle
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Protocol, TypeAlias, TypeVar, cast, runtime_checkable
+from typing import Protocol, TypeAlias, cast, runtime_checkable
 
 import pytest
 from typing_extensions import override
@@ -117,7 +117,6 @@ SpaceOwnedEqualityStudy: TypeAlias = Study[
     ObservationPayload,
     Observation[SpaceOwnedEqualityCandidate],
 ]
-TestOutcomeCandidateT = TypeVar("TestOutcomeCandidateT")
 
 
 @runtime_checkable
@@ -211,7 +210,7 @@ class TellFailingFailureRecordingBatchQueueOptimizer(
     def tell_attempts(
         self,
         state: FailureRecordingBatchQueueOptimizerState,
-        attempts: EvaluationAttemptBatch[TestOutcomeCandidateT, Observation[int]],
+        attempts: EvaluationAttemptBatch[int, Observation[int]],
     ) -> FailureRecordingBatchQueueOptimizerState:
         tell_call = len(state.tell_history) + 1
         if tell_call != self._fail_on_tell_call:
@@ -1361,10 +1360,7 @@ class StudyTests:
             def tell_attempts(
                 self,
                 state: CSAEngineState[int],
-                attempts: EvaluationAttemptBatch[
-                    TestOutcomeCandidateT,
-                    Observation[int],
-                ],
+                attempts: EvaluationAttemptBatch[int, Observation[int]],
             ) -> CSAEngineState[int]:
                 seen_attempt_counts.append(attempts.attempt_count)
                 return super().tell_attempts(state, attempts)
@@ -1404,10 +1400,7 @@ class StudyTests:
         def record_tell_attempts(
             self: CSAOptimizer[int, int],
             state: CSAEngineState[int],
-            attempts: EvaluationAttemptBatch[
-                TestOutcomeCandidateT,
-                Observation[int],
-            ],
+            attempts: EvaluationAttemptBatch[int, Observation[int]],
         ) -> CSAEngineState[int]:
             seen_attempt_counts.append(attempts.attempt_count)
             return original_tell_attempts(self, state, attempts)
