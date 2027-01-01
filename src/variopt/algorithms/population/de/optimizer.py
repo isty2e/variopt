@@ -17,7 +17,6 @@ from ....execution import (
     SYNC_BATCH_EXECUTION_MODEL,
     ExecutionModel,
 )
-from ....methods import RunMethod
 from ....randomness import (
     RandomSeed,
     RandomStateSnapshot,
@@ -26,6 +25,7 @@ from ....randomness import (
 from ....sampling import CandidateSampler, SearchSpaceSampler
 from ....spaces import SearchSpace, StructuredSearchSpace
 from ....spaces.types import SpaceCandidateValue
+from ..feedback import PopulationRunMethod
 from .profile import DEProfile, DEResolvedProfile
 from .state import (
     DEObservedEvaluation,
@@ -45,10 +45,8 @@ StructuredCandidateT = TypeVar("StructuredCandidateT", bound=SpaceCandidateValue
 @dataclass(frozen=True, slots=True)
 class DifferentialEvolutionOptimizer(
     FrozenGenericSlotsCompat,
-    RunMethod[
-        DEOptimizerState[StructuredCandidateT],
-        StructuredCandidateT,
-        Observation[StructuredCandidateT],
+    PopulationRunMethod[
+        DEOptimizerState[StructuredCandidateT], BoundaryT, StructuredCandidateT
     ],
     Generic[BoundaryT, StructuredCandidateT],
 ):

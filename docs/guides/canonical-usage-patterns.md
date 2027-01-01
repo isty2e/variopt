@@ -187,11 +187,11 @@ class QueueOptimizer(RunMethod[QueueState, int, LabelRecord]):
     def tell(
         self,
         state: QueueState,
-        records: Sequence[LabelRecord],
+        observations: Sequence[LabelRecord],
     ) -> QueueState:
         return QueueState(
             remaining_batches=state.remaining_batches,
-            tell_history=state.tell_history + (tuple(records),),
+            tell_history=state.tell_history + (tuple(observations),),
         )
 
 

@@ -44,9 +44,10 @@ format. Stability guarantees for the public surface are documented in the
 
 ### Fixed
 
-- CSA, the generational GAs and differential evolution check pending proposals
-  using the proposal ID and the search space's candidate equality. A process
-  round trip no longer requires Python equality on the candidate.
+- CSA, the generational GAs and differential evolution match successful
+  evaluations to the original proposal by ID and search-space equality, even
+  after refinement or a process round trip. When you call CSA's
+  `tell_attempts()` directly, failures still consume pending proposals by ID alone.
 - The first check of a protocol's record now uses the search space's
   candidate equality. Reusing a custom record no longer lets a changed
   request or candidate bypass validation when building feedback or results.

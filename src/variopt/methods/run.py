@@ -231,7 +231,14 @@ class RunMethod(
                 attempt_count=attempts.attempt_count,
             )
 
-        return self.tell(state, materialize_success_records(attempts.successes))
+        return self.tell(state, self._feedback_records(attempts))
+
+    def _feedback_records(
+        self,
+        attempts: EvaluationAttemptBatch[CandidateT, RunMethodRecordT],
+    ) -> tuple[RunMethodRecordT, ...]:
+        """Project the successful slots after the method has handled any failures."""
+        return materialize_success_records(attempts.successes)
 
     def _supports_unused_kernel_hint_elision(self) -> bool:
         """Return whether a non-consuming kernel may skip hint construction.

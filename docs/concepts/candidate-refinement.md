@@ -45,6 +45,12 @@ When building artifacts directly, pass that method as `candidate_equal=` if
 Python equality does not return a scalar truth value or compares the wrong
 parts of a candidate.
 
+If you call `tell_attempts()` directly, CSA, the genetic algorithms and
+differential evolution check successful evaluations against the optimizer's
+space. In the example above, the proposal ID must still belong to `7`, even
+if the evaluator considers `7` and `5` equivalent. CSA consumes a failed
+attempt by ID alone and adds no observation to the bank.
+
 Choose `changed_leaf_paths` according to what the evaluator knows:
 
 | Value | Meaning for CSA proposal adaptation |
