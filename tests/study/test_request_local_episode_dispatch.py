@@ -16,6 +16,7 @@ from tests.study_support import (
 from variopt import (
     EvaluationAttemptBatch,
     EvaluationBudget,
+    EvaluationBudgetExhausted,
     EvaluationRequest,
     IntegerSpace,
     Objective,
@@ -47,10 +48,7 @@ from variopt.kernel import (
 )
 from variopt.methods import RunMethod
 from variopt.randomness import RandomStateSnapshot
-from variopt.study.execution import (
-    _max_min_evaluation_limits,
-    evaluate_step,
-)
+from variopt.study.execution import evaluate_step
 
 
 class CoordinatorOnlySequentialEvaluator:
@@ -130,10 +128,13 @@ class ObservableHillClimbKernel(StructuredHillClimbKernel[int, int]):
         return super().run(query, runner)
 
 
-class ExplodingEpisodeKernel(
+@dataclass(frozen=True)
+class LimitProbeKernel(
     RequestLocalEpisodeKernel[int, int, ObservationPayload],
 ):
-    """Explicit episode kernel used to verify fail-closed reservations."""
+    """Request the candidate's value as a cap and expose the runner's actual limit."""
+
+    on_limit: Callable[[int], None]
 
     @override
     def run(
@@ -154,8 +155,8 @@ class ExplodingEpisodeKernel(
         request: EvaluationRequest[int],
         proposal_kernel_hint: ProposalKernelHint | None,
     ) -> int:
-        del problem, request, proposal_kernel_hint
-        return 3
+        del problem, proposal_kernel_hint
+        return request.candidate
 
     @override
     def run_request_local_episode(
@@ -165,9 +166,8 @@ class ExplodingEpisodeKernel(
         episode: RequestLocalEpisode[int, int, ObservationPayload],
         runner: RequestLocalEvaluationRunner[int, ObservationPayload],
     ) -> EvaluationAttemptBatch[int, ObservationPayload]:
-        del problem, episode, runner
-        msg = "episode kernel failed"
-        raise RuntimeError(msg)
+        self.on_limit(runner.remaining_evaluations)
+        return runner.evaluate(episode.request)
 
 
 class SnapshotBatchQueueOptimizer(BatchQueueOptimizer):
@@ -374,33 +374,65 @@ def run_mixed_attempt_study(
 class RequestLocalEpisodeDispatchTests:
     """Coverage for Study-level episode capability routing."""
 
-    def test_max_min_limits_are_fair_and_deterministic(self) -> None:
-        assert _max_min_evaluation_limits(
-            (2, 5, 5),
-            available_evaluations=8,
-        ) == (2, 3, 3)
-        assert (
-            _max_min_evaluation_limits(
-                (2, 5, 5),
-                available_evaluations=2,
-            )
-            is None
+    @pytest.mark.parametrize(
+        ("preferred", "available", "expected"),
+        [
+            ((2, 5, 5), 8, (2, 3, 3)),
+            ((1, 4, 9), 20, (1, 4, 9)),
+            ((8, 3, 6, 3), 15, (5, 3, 4, 3)),
+        ],
+    )
+    def test_max_min_limits_are_fair_and_deterministic(
+        self, preferred: tuple[int, ...], available: int, expected: tuple[int, ...]
+    ) -> None:
+        limits: list[int] = []
+        proposals = tuple(Proposal(candidate=cap) for cap in preferred)
+        optimizer = BatchQueueOptimizer(proposal_batches=[proposals])
+        study = Study(
+            problem=Problem(space=IntegerSpace(0, 10), objective=SquareObjective()),
+            run_method=optimizer,
+            evaluator=EpisodeOnlySequentialEvaluator(),
+            kernel=LimitProbeKernel(limits.append),
         )
-        assert _max_min_evaluation_limits(
-            (1, 4, 9),
-            available_evaluations=20,
-        ) == (1, 4, 9)
-        assert (
-            _max_min_evaluation_limits(
-                (),
-                available_evaluations=0,
-            )
-            == ()
+        report, _ = study.run(max_evaluations=available, batch_size=len(proposals))
+
+        assert tuple(limits) == expected
+        assert report.evaluation_count == len(proposals)
+
+    @pytest.mark.parametrize(
+        ("preferred", "available", "error", "message"),
+        [
+            ((2, 5, 5), 2, EvaluationBudgetExhausted, "evaluation budget exhausted"),
+            ((), 0, RuntimeError, "run_method returned no proposals"),
+        ],
+    )
+    def test_unserviceable_batch_starts_no_episodes(
+        self,
+        preferred: tuple[int, ...],
+        available: int,
+        error: type[RuntimeError],
+        message: str,
+    ) -> None:
+        limits: list[int] = []
+        proposals = tuple(Proposal(candidate=cap) for cap in preferred)
+        optimizer = BatchQueueOptimizer(proposal_batches=[proposals])
+        study = Study(
+            problem=Problem(space=IntegerSpace(0, 10), objective=SquareObjective()),
+            run_method=optimizer,
+            evaluator=SequentialEvaluator[int, int](),
+            kernel=LimitProbeKernel(limits.append),
         )
-        assert _max_min_evaluation_limits(
-            (8, 3, 6, 3),
-            available_evaluations=15,
-        ) == (5, 3, 4, 3)
+        budget = EvaluationBudget(available)
+        with pytest.raises(error, match=message):
+            evaluate_step(
+                study,
+                optimizer.create_initial_state(),
+                batch_size=3,
+                execution_model=SYNC_BATCH_EXECUTION_MODEL,
+                evaluation_budget=budget,
+            )
+        assert not limits
+        assert budget.remaining == available
 
     def test_episode_paths_match_coordinator_execution(self) -> None:
         coordinator_result = run_hill_climb_study(
@@ -570,6 +602,10 @@ class RequestLocalEpisodeDispatchTests:
         assert ObservableHillClimbKernel.run_count == 1
 
     def test_episode_exception_forfeits_the_full_reservation(self) -> None:
+        def fail_episode(limit: int) -> None:
+            assert limit == 3
+            raise RuntimeError("episode kernel failed")
+
         optimizer = BatchQueueOptimizer(
             proposal_batches=[(Proposal(candidate=4, proposal_id="p-1"),)],
         )
@@ -580,7 +616,7 @@ class RequestLocalEpisodeDispatchTests:
             ),
             run_method=optimizer,
             evaluator=SequentialEvaluator[int, int](),
-            kernel=ExplodingEpisodeKernel(),
+            kernel=LimitProbeKernel(fail_episode),
         )
         budget = EvaluationBudget(3)
 
